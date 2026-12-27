@@ -153,6 +153,15 @@ def test_missing_diamond_runs_are_reported_after_the_jepa_work_is_saved(ready):
     assert len(arms(ready, "jepa_noise")) == N and len(io.list_runs("P20", "diamond_ruler")) == C.N_DIAMOND_RUNS
 
 
+def test_a_signal_stops_between_arms_and_the_next_call_finishes(ready, monkeypatch):
+    answers = iter([False, True])
+    with monkeypatch.context() as m:
+        m.setattr(rollout, "catch_signals", lambda: lambda: next(answers))
+        assert roll() == 85
+    assert len(arms(ready, "jepa_real")) == N and not io.list_runs("P20", "jepa_latent")
+    assert roll() == 0 and len(arms(ready, "jepa_noise")) == N
+
+
 # ------------------------------------------------------------------------------------------------ the control and the noise
 def test_a_perfect_decoder_leaves_nothing_between_the_arms():
     """Known answer: if E(D(z)) = z, all four rollouts are the same and the matched noise is zero."""

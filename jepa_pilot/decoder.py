@@ -64,8 +64,8 @@ class Decoder(nn.Module):
     def __init__(self, width: tuple[int, ...]):
         super().__init__()
         self.width = tuple(width)
-        # The latent codes a position by its values, the picture by which pixels are lit. Two hidden layers make that change much faster to learn:
-        # in a short test on real frames they nearly doubled the high-band power kept.
+        # A latent codes a position by its values, a picture by which pixels are lit. Hidden layers make that change much faster to learn: the
+        # slow test in tests/test_rollout.py kept 9% of the high band after 400 small batches without them, 30% with them.
         self.stem = nn.Sequential(nn.Linear(C.EMBED, 512), nn.SiLU(), nn.Linear(512, 512), nn.SiLU(), nn.Linear(512, width[0] * 16))
         self.blocks = nn.Sequential(*[Block(a, b) for a, b in zip(width, width[1:])])   # 4 -> 8 -> 16 -> 32 -> 64 pixels
         self.out = nn.Conv2d(width[-1], 3, 3, padding=1)
