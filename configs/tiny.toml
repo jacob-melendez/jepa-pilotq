@@ -1,0 +1,17 @@
+# Seconds on a CPU. For tests only.
+extends = "base.toml"
+[model]
+patch = 16
+enc_layers = 1
+pred_layers = 1
+proj_dim = 64
+[train]
+steps = 40
+batch = 8
+lr = 1e-3
+amp = "none"
+[log]
+every = 5
+probe_every = 20
+keep = [0.5, 1.0]
+wandb = "off"
