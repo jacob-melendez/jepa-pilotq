@@ -24,6 +24,7 @@ SETS = ("P20", "R20")
 BOOT = 5000
 LOSS_PX, LOSS_PERSIST = 4.0, 10                  # Project 1's rule: more than 4 px off for 10 steps
 P1_KNOWN = {"lost": 20, "median": 45.0}          # what that rule gives on DIAMOND's original P20 rollouts
+GATES = {"rank": 10.0, "r2": 0.8, "px": 1.5}     # PLAN section 9; it only says "well above 1" for the rank, 10 of 192 is our reading
 SWEEP_PATCHES, SWEEP_WEIGHTS = (8, 4), ("0.09", "3", "100")
 FINAL_RUNS = tuple(f"final_s{i}" for i in range(3))
 H1_TEXT = {(True, True): "H1 supported: the JEPA tracks better than DIAMOND and better than the average guess",
@@ -131,6 +132,14 @@ def horizon(e2, guess2, idx=None) -> np.ndarray | int:
     low = w @ we > (1 - C.SKILL_MIN) * (w @ wg)
     h = np.where(low.any(1), low.argmax(1) + C.CTX, T)
     return int(h[0]) if idx is None else h
+
+
+def overtaken(raw2, guess2) -> int:
+    """First step where the raw pooled error is no smaller than the average guess's; T if never. Finer than the horizon, whose 10-step
+    windows can't show tracking that lasts only a few steps."""
+    worse = np.nansum(raw2, 0) >= np.nansum(guess2, 0)
+    worse[:C.CTX] = False
+    return int(worse.argmax()) if worse.any() else raw2.shape[1]
 
 
 def loss_step(pred, truth) -> float:
@@ -266,6 +275,7 @@ def evaluate_set(S: EvalSet, labels: list[str]) -> tuple[dict, dict, list, list]
                 "rms_px_4_63": r["rms"].mean(), "raw_rms_px_4_63": r["raw"].mean(), "rms_px_per_run": r["rms_runs"].mean(1),
                 "skill_4_63": skill(r["e2"], g2), "raw_skill_4_63": skill(r["raw2"], g2),
                 "horizon_step": h, "horizon_ci95": np.percentile(hb[a], [2.5, 97.5]), "horizon_reached_end": h == S.T,
+                "raw_error_reaches_guess_at_step": overtaken(r["raw2"], g2),
                 "calibration_factor": [r["b"][:, :, a0].mean() for a0, _ in windows(C.SCORE[1])],
                 "variance_ratio": np.median(np.mean(r["motion"], 0)),
                 "variance_ratio_per_run": np.median(r["motion"], 1), "loss_4px": lost_summary(r["loss"]),
@@ -302,7 +312,8 @@ def run_h1(n: int, check_p1: bool) -> dict:
             ok = got["lost"] == P1_KNOWN["lost"] and got["median_among_lost"] == P1_KNOWN["median"]
             out["p1_known_answer"] = {"expected": P1_KNOWN, "got": got, "ok": ok}
             if check_p1 and not ok:
-                raise RuntimeError(f"DIAMOND's original rollouts should lose the player 20/20 times, median step 45; got {got}. Check P20's files.")
+                raise RuntimeError("DIAMOND's original rollouts should lose the player 20/20 times, median step 45. Check P20's files. "
+                                   f"Got {got}")
 
     test = lambda key, a, b: {s: paired(p[a][key], p[b][key]) for s, p in player.items()}
     vs_d, vs_g = test("rms", "jepa_latent", "diamond_mean"), test("rms", "jepa_latent", "average_guess")
@@ -350,7 +361,8 @@ def jsonable(x):
 
 def say(t: dict, a: str, b: str, unit: str = " px") -> str:
     lo, hi = t["median_diff_ci95"]
-    return f"{a} is {t['direction']} than {b}: median difference {t['median_diff']:+.2f}{unit} [{lo:+.2f}, {hi:+.2f}], p = {t['p']:.2g}, n = {t['n']}"
+    word = "equal to" if t["direction"] == "equal" else t["direction"] + " than"
+    return f"{a} is {word} {b}: median difference {t['median_diff']:+.2f}{unit} [{lo:+.2f}, {hi:+.2f}], p = {t['p']:.2g}, n = {t['n']}"
 
 
 def num(x: float | None) -> str:
@@ -363,6 +375,9 @@ def print_h1(o: dict) -> None:
         print(f"\n{s}: {h['conclusion']} (Holm p = {h['p_holm']:.2g})")
         print("  " + say(h["jepa_vs_diamond_mean"], "JEPA", "the DIAMOND mean"))
         print("  " + say(h["jepa_vs_average_guess"], "JEPA", "the average guess"))
+        c = h["jepa_vs_diamond_without_sampling_noise"]
+        if h["supported"] and not (c["direction"] == "better" and c["p"] <= h["level"]):
+            print("  CAUTION: this doesn't survive removing the noise left in a mean of only 8 DIAMOND runs: " + say(c, "JEPA", "DIAMOND"))
         for a, r in p.items():
             if "rms_px_4_63" in r:
                 lost = r["loss_4px"]
@@ -400,14 +415,26 @@ def val_scores(label: str) -> dict:
         for s in np.unique(ep):                  # one number per episode: its pieces aren't independent
             better.append([np.sqrt(np.nanmean(x[ep == s][:, slice(*first)])) for x in (e2, g2)])
     t = paired(*np.array(better).T)
-    return {"skill": (out["skill_agent"] + out["skill_random"]) / 2, **out, "beats_average_4_13": t["direction"] == "better" and t["p"] <= ALPHA,
-            "p_4_13": t["p"]}
+    return {"skill": (out["skill_agent"] + out["skill_random"]) / 2, **out,
+            "beats_average_4_13": t["direction"] == "better" and t["p"] <= ALPHA, "p_4_13": t["p"]}
 
 
 def probe_gates(name: str, step: int) -> dict:
-    """PLAN section 9: effective rank well above 1; player probe on agent episodes with error <= 1.5 px and R2 >= 0.8."""
+    """PLAN section 9's gates from probes.json: effective rank, and the player probe on real agent episodes (worse of x and y). They are
+    reported, not used to choose. The file's layout isn't part of the contract, so an unexpected one is reported instead of guessed at."""
     f = paths.eval_dir(name, step) / "probes.json"
-    return {"probes": io.read_json(f) if f.exists() else None}
+    if not f.exists():
+        return {"gates": None, "gates_note": "probes.json missing"}
+    d = io.read_json(f)
+    try:
+        rank, p = float(d["effective_rank"]), d["linear"]["agent"]["player"]
+        r2, px = float(np.min(p["r2"])), float(np.max(p["rmse"]))
+    except (KeyError, TypeError, ValueError) as e:
+        return {"gates": None, "gates_note": f"probes.json has an unexpected layout ({type(e).__name__} {e})", "probes": d}
+    ok = {"rank": rank >= GATES["rank"], "r2": r2 >= GATES["r2"], "px": px <= GATES["px"]}
+    return {"gates": {"effective_rank": rank, "player_r2": r2, "player_rmse_px": px, "ok": ok},
+            "gates_note": f"rank {rank:.0f} {'ok' if ok['rank'] else 'LOW'}, player R2 {r2:.2f} {'ok' if ok['r2'] else 'LOW'}, "
+                          f"error {px:.2f} px {'ok' if ok['px'] else 'HIGH'}"}
 
 
 def kept_steps(name: str) -> tuple[set[int], set[int]]:
@@ -462,8 +489,8 @@ def select_sweep(allow_missing: bool) -> dict:
     rest = [o[0] for o in options if o[1] is not row]
     return {"patch": row["patch"], "sigreg_weight": row["sigreg_weight"], "run": row["run"], "score": best,
             "margin_to_second": best - max(rest) if rest else None, "ties": [r["run"] for _, r in tied] if len(tied) > 1 else [],
-            "missing": sorted(set(expected) - {r["run"] for r in rows}), "rule": "calibrated player skill, steps 4-63 of VAL, mean of the two "
-            "policies, at each run's last kept step", "table": rows}
+            "missing": sorted(set(expected) - {r["run"] for r in rows}),
+            "rule": "calibrated player skill, steps 4-63 of VAL, mean of the two policies, at each run's last kept step", "table": rows}
 
 
 def select_final(allow_missing: bool) -> dict:
@@ -476,30 +503,28 @@ def select_final(allow_missing: bool) -> dict:
     (best, step), tied = pick(common, key=lambda o: o[1])          # a tie goes to the earlier step
     return {"step": step, "runs": runs, "score": best, "mean_skill_by_step": {s: v for v, s in sorted(common, key=lambda o: o[1])},
             "ties": sorted(s for _, s in tied) if len(tied) > 1 else [], "missing": sorted(set(FINAL_RUNS) - set(runs)),
-            "rule": "calibrated player skill, steps 4-63 of VAL, mean of the two policies, mean over seeds; one step for all seeds", "table": rows}
+            "rule": "calibrated player skill, steps 4-63 of VAL, mean of the two policies and the seeds; one step for all", "table": rows}
 
 
 def run_select(stage: str, allow_missing: bool) -> dict:
     out = select_sweep(allow_missing) if stage == "sweep" else select_final(allow_missing)
     f = paths.results() / ("selection_sweep.json" if stage == "sweep" else "selection.json")
-    if stage == "final" and any(io.list_runs(s, "jepa_latent") for s in SETS) and f.exists() and io.read_json(f)["step"] != out["step"]:
-        raise SystemExit(f"{f} would change from step {io.read_json(f)['step']} to {out['step']}, but P20 or R20 were already scored with the old "
-                         "choice. The test sets must not follow a second choice; delete those rollouts by hand if this is really intended.")
+    old = io.read_json(f)["step"] if stage == "final" and f.exists() else out.get("step")
+    if old != out.get("step") and any(io.list_runs(s, "jepa_latent") for s in SETS):
+        raise SystemExit(f"{f} would change from step {old} to {out['step']}, but P20 or R20 were already scored with the old choice. "
+                         "The test sets must not follow a second choice; delete those rollouts by hand if this is really intended.")
     for r in out["table"]:
-        print(f"  {r['run']:18s} step {r['step']:6d}  skill {r['skill']:+.3f} (agent {r['skill_agent']:+.3f}, random {r['skill_random']:+.3f}); "
+        print(f"  {r['run']:18s} step {r['step']:6d}  skill {r['skill']:+.3f} "
+              f"(agent {r['skill_agent']:+.3f}, random {r['skill_random']:+.3f}); "
               f"steps 4-13: {'beats' if r['beats_average_4_13'] else 'does NOT beat'} the average guess (p = {r['p_4_13']:.2g}); "
-              f"gates: {gate_text(r)}")
+              f"{r['gates_note']}")
     if out["score"] <= 0:
         print("  WARNING: even the best choice doesn't beat the average guess")
     if out["ties"]:
         print(f"  tie between {out['ties']}")
-    print(f"chosen: patch {out['patch']}, SIGReg weight {out['sigreg_weight']:g}" if stage == "sweep" else f"chosen: step {out['step']} for {out['runs']}")
+    print("chosen: " + (f"patch {out['patch']}, SIGReg weight {out['sigreg_weight']:g}" if stage == "sweep" else f"step {out['step']} for {out['runs']}"))
     io.write_json(f, jsonable(out))
     return out
-
-
-def gate_text(r: dict) -> str:
-    return "probes.json missing" if r["probes"] is None else "see table"
 
 
 def main(argv: list[str] | None = None) -> int:

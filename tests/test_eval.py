@@ -6,6 +6,7 @@ import shutil
 import numpy as np
 import pandas as pd
 import pytest
+from PIL import Image
 from scipy.ndimage import gaussian_filter
 from scipy.stats import wilcoxon
 
@@ -51,7 +52,10 @@ def base(tmp_path_factory):
                 rng = np.random.default_rng(seed)
                 a = synthetic.random_actions(T, rng)
                 p = synthetic.simulate(a, rng)
-                save_rollout(s, Rollout(seed, "real", "real", a, p, frames=synthetic.render(p), policy=C.SET_POLICY[s]))
+                real = Rollout(seed, "real", "real", a, p, frames=synthetic.render(p), policy=C.SET_POLICY[s])
+                save_rollout(s, real)
+                for label in LABELS:
+                    put(real, "jepa_real", p, decoder(real.frames), label)
                 for run in (["orig"] if s == "P20" else []) + [f"r{k}" for k in range(8)]:
                     g = fake_diamond(p, rng)
                     save_rollout(s, Rollout(seed, "diamond", run, a, g, frames=fade(synthetic.render(g)), policy=C.SET_POLICY[s]))
@@ -78,32 +82,59 @@ def predict(kind, truth, guess, rng):
     raise ValueError(kind)
 
 
-def add_jepa(kind, h3=False, spectral=False):
+def put(r, arm, positions, frames, run, noise=0.2):
+    """Save one fake arm for the real sequence r. Probe noise depends on the arm, run and sequence only."""
+    rng = np.random.default_rng([r.seed, *map(ord, arm + run)])
+    p = positions + (rng.normal(0, noise, positions.shape) if noise else 0)
+    save_rollout("P20" if r.policy == C.AGENT else "R20", Rollout(r.seed, arm, run, r.actions, p, frames=frames, policy=r.policy))
+
+
+def add_jepa(kind, h3=False):
     io.write_json(paths.results() / "selection.json", {"step": STEP, "runs": list(RUNS), "table": []})
-    for s in te.SETS:
-        for r in io.load_rollouts(s, "real", "real", expect=N):
-            g, dec = te.average_guess(r), decoder(r.frames)
-            for k, label in enumerate(LABELS):
-                rng = np.random.default_rng([r.seed, k])
-                put = lambda arm, p, f, run=label: save_rollout(s, Rollout(r.seed, arm, run, r.actions, p + rng.normal(0, 0.2, p.shape), frames=f, policy=r.policy))
-                p, f = predict(kind, r.positions, g, rng)
-                exact = kind in ("average", "frozen")
-                save_rollout(s, Rollout(r.seed, "jepa_latent", label, r.actions, p if exact else p + rng.normal(0, 0.2, p.shape), frames=decoder(f), policy=r.policy))
-                put("jepa_real", r.positions, dec)
-                if h3:
-                    w, wf = predict("walk", r.positions, g, rng)
-                    put("jepa_pixel", w, decoder(fade(wf))), put("jepa_noise", p, decoder(f))
-                if spectral:
-                    put("ruler_frozen", r.positions, np.repeat(dec[3:4], T, 0))
-                    put("ruler_average", r.positions, np.repeat(decoder(np.load(paths.baseline())["mean_frame"][r.policy][None]), T, 0))
-                    for run in ("orig",) if s == "P20" else ("r0", "r1"):
-                        d = io.load_rollout(paths.rollout_file(s, "diamond", run, r.seed))
-                        put("diamond_ruler", r.positions, decoder(d.frames), f"{label}+{run}")
+    for r in (r for s in te.SETS for r in io.load_rollouts(s, "real", "real", expect=N)):
+        g = te.average_guess(r)
+        for k, label in enumerate(LABELS):
+            rng = np.random.default_rng([r.seed, k])
+            p, f = predict(kind, r.positions, g, rng)
+            put(r, "jepa_latent", p, decoder(f), label, 0 if kind in ("average", "frozen") else 0.2)
+            if h3:
+                w, wf = predict("walk", r.positions, g, rng)
+                put(r, "jepa_pixel", w, decoder(fade(wf)), label), put(r, "jepa_noise", p, decoder(f), label)
+
+
+def link(src, dst):
+    shutil.copytree(src / "work", dst / "work", copy_function=os.link)
+
+
+@pytest.fixture(scope="module")
+def base_h2(base, tmp_path_factory):
+    """`base` plus everything H2 sees through the decoder."""
+    root = tmp_path_factory.mktemp("base_h2")
+    link(base, root)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("JEPA_WORK", str(root / "work"))
+        mean = np.load(paths.baseline())["mean_frame"]
+        for s in te.SETS:
+            for r in io.load_rollouts(s, "real", "real", expect=N):
+                still, avg = (np.repeat(decoder(f[None]), T, 0) for f in (r.frames[3], mean[r.policy]))
+                runs = ("orig",) if s == "P20" else ("r0", "r1")
+                ruler = {q: decoder(io.load_rollout(paths.rollout_file(s, "diamond", q, r.seed)).frames) for q in runs}
+                for label in LABELS:
+                    put(r, "ruler_frozen", r.positions, still, label), put(r, "ruler_average", r.positions, avg, label)
+                    for q, f in ruler.items():
+                        put(r, "diamond_ruler", r.positions, f, f"{label}+{q}")
+    return root
 
 
 @pytest.fixture
 def world(base, workdir):
-    shutil.copytree(base / "work", workdir / "work", copy_function=os.link)
+    link(base, workdir)
+    return add_jepa
+
+
+@pytest.fixture
+def world_h2(base_h2, workdir):
+    link(base_h2, workdir)
     return add_jepa
 
 
@@ -188,6 +219,7 @@ def test_horizon():
     assert h == 39 and te.skill(e2, g2, (39, 49)) < 0.2 < te.skill(e2, g2, (38, 48))
     assert te.horizon(0 * g2, g2) == 100 and te.horizon(g2, g2) == C.CTX
     assert (te.horizon(e2, g2, te.boot_index(4, 20)) == 39).all()
+    assert te.overtaken(np.where(np.arange(100) < 7, 0.5, 1.5) * g2, g2) == 7 and te.overtaken(0 * g2, g2) == 100
 
 
 # ------------------------------------------------------------------------------------------------ Project 1's published numbers
@@ -291,9 +323,16 @@ def test_misaligned_or_missing_rollouts_are_errors(world):
 
 
 @pytest.mark.slow
-def test_h2_oracle_wins_and_static_pictures_are_not_testable(world):
-    world("oracle", spectral=True, h3=True)
-    o = sp.run_h2(N, check_p1=False)
+def test_h2_oracle_wins_and_static_pictures_are_not_testable(world_h2):
+    world_h2("oracle", h3=True)
+    args = ["--n", str(N), "--no-p1-check"]
+    assert te.main(["h1", *args]) == sp.main(args) == figures.main([]) == 0
+    assert all((paths.results() / f).stat().st_size > 10_000 for f in ("figure.png", "figure.pdf"))
+    with Image.open(paths.results() / "rollout.gif") as g:
+        assert g.n_frames == T
+    before = (paths.results() / "h2.json").stat().st_mtime_ns
+    assert sp.main(args) == 0 and (paths.results() / "h2.json").stat().st_mtime_ns == before        # finished work is skipped
+    o = io.read_json(paths.results() / "h2.json")
     for s in te.SETS:
         r = o["sets"][s]
         assert r["supported"] and r["conditions"]["all_ok"], r["verdict"]
@@ -303,7 +342,7 @@ def test_h2_oracle_wins_and_static_pictures_are_not_testable(world):
         assert r["band_order"]["jepa_latent"]["median_departure"]["high"] == T                  # a perfect model never departs
         assert o["h3_spectral"][s]["supported"]
     for kind in ("frozen", "average"):
-        world(kind, spectral=True, h3=True)
+        world_h2(kind, h3=True)
         o = sp.run_h2(N, check_p1=False)
         for s in te.SETS:
             c = o["sets"][s]["conditions"]
@@ -312,9 +351,9 @@ def test_h2_oracle_wins_and_static_pictures_are_not_testable(world):
 
 
 @pytest.mark.slow
-def test_h2_needs_a_ruler_that_can_see_fading(world):
+def test_h2_needs_a_ruler_that_can_see_fading(world_h2):
     """If the decoder always draws a full boxer, DIAMOND's fade disappears and no claim is allowed."""
-    world("oracle", spectral=True)
+    world_h2("oracle")
     for s, run in (("P20", "orig"), ("R20", "r0"), ("R20", "r1")):
         for label in LABELS:
             for r, a in zip(io.load_rollouts(s, "diamond_ruler", f"{label}+{run}"), io.load_rollouts(s, "jepa_real", label)):
@@ -358,10 +397,16 @@ def test_sweep_selection(workdir, capsys):
     q = {(f"sweep_p{p}_l{w}", s): 0.2 for p in (4, 8) for w in ("0.09", "3", "100") for s in (50, 100)}
     q["sweep_p4_l3", 100], q["sweep_p8_l100", 50] = 0.8, 0.95       # the second is better, but not at its last kept step
     make_val(q)
+    probe = lambda r2: {"effective_rank": 50, "linear": {"agent": {"player": {"r2": [0.9, r2], "rmse": [1.0, 1.2]}}}}
+    io.write_json(paths.eval_dir("sweep_p4_l3", 100) / "probes.json", probe(0.7))
+    io.write_json(paths.eval_dir("sweep_p8_l3", 100) / "probes.json", {"something": "else"})
     assert te.main(["select", "--stage", "sweep"]) == 0
     s = io.read_json(paths.results() / "selection_sweep.json")
     assert (s["patch"], s["sigreg_weight"], s["run"]) == (4, 3.0, "sweep_p4_l3") and len(s["table"]) == 12 and not s["ties"]
-    assert s["margin_to_second"] > 0 and not s["missing"] and "probes.json missing" in capsys.readouterr().out
+    text = capsys.readouterr().out
+    assert s["margin_to_second"] > 0 and not s["missing"] and "probes.json missing" in text and "unexpected layout" in text
+    gate = next(r["gates"]["ok"] for r in s["table"] if r["run"] == "sweep_p4_l3" and r["step"] == 100)
+    assert gate == {"rank": True, "r2": False, "px": True}          # reported, but the choice is by validation skill alone
     assert next(r for r in s["table"] if r["run"] == "sweep_p4_l3" and r["step"] == 100)["beats_average_4_13"]
     # an unfinished run stops the choice, unless that is accepted explicitly; then it is recorded
     (paths.run_dir("sweep_p4_l3") / "DONE").unlink()

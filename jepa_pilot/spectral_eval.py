@@ -199,6 +199,12 @@ def band_order(M: dict, T: int) -> dict:
     return {**out, "lead_vs_misplaced_control": t, "conclusion": text + ". Correlation alone can't show lost detail."}
 
 
+def size_note(*tests: dict) -> str:
+    """A tiny difference can be significant when paired sequences are nearly identical; say so next to the verdict."""
+    small = any(abs(t["median_diff"]) < -FALL for t in tests)
+    return " (a small effect: the median difference is under 0.1 log10, about 20% of the power)" if small else ""
+
+
 def evaluate_set(S: EvalSet, labels: list[str]) -> tuple[dict, dict, list, list, list]:
     M = measure(S, labels)
     seq = {a: mean_score(x).mean(0) for a, x in M["score"].items()}                                # [n, 3], seeds averaged per sequence
@@ -212,13 +218,15 @@ def evaluate_set(S: EvalSet, labels: list[str]) -> tuple[dict, dict, list, list,
         verdict = {(True, "better"): "supported: decoded JEPA rollouts keep more high-band power than DIAMOND's",
                    (True, "worse"): "contradicted: decoded JEPA rollouts keep less high-band power than DIAMOND's"}.get(
                        (sig, main["direction"]), "not supported: no significant difference (this isn't proof that they are equal)")
+    if cond["all_ok"] and sig:
+        verdict += size_note(main)
     out = {"n": S.n, "T": S.T, "verdict": verdict, "supported": bool(cond["all_ok"] and sig and main["direction"] == "better"), "conditions": cond,
            "jepa_vs_diamond_same_ruler": main, "jepa_vs_diamond_raw": paired(high["jepa_latent"], high["diamond_raw"], "higher"),
            "jepa_vs_frozen": paired(high["jepa_latent"], high["ruler_frozen"], "higher"),
            "jepa_vs_average_frame": paired(high["jepa_latent"], high["ruler_average"], "higher"),
            "diamond_ruler_runs": M["ruler_runs"], "median_score_log10": {a: dict(zip(NAMES, np.median(x, 0))) for a, x in seq.items()},
            "median_late_score_log10": {a: dict(zip(NAMES, np.median(x[:, :, -LATE:].mean((0, 2)), 0))) for a, x in M["score"].items()},
-           "power_table": {a: power_row(x, cond["predicted_player_moves"]["ok"] if a.startswith("jepa") else a.startswith("diamond"))
+           "power_table": {a: power_row(x, cond["predicted_player_moves"]["ok"] if a.startswith(("jepa", "misplaced")) else a.startswith("diamond"))
                            for a, x in seq.items()},
            "decoded_real_vs_real_correlation": {l: dict(zip(NAMES, c)) for l, c in zip(labels, M["decoded_corr"])},
            "band_order": band_order(M, S.T)}
@@ -255,12 +263,13 @@ def run_h2(n: int, check_p1: bool) -> dict:
                 raise RuntimeError(f"DIAMOND's original rollouts should depart at {P1_DEPARTURES}; got {got}. Check P20's files.")
 
     if all("jepa_pixel" in h and "jepa_noise" in h for h in high.values()):
-        vs = {s: (paired(h["jepa_pixel"], h["jepa_latent"], "higher"), paired(h["jepa_pixel"], h["jepa_noise"], "higher")) for s, h in high.items()}
+        vs = {s: tuple(paired(h["jepa_pixel"], h[other], "higher") for other in ("jepa_latent", "jepa_noise")) for s, h in high.items()}
         out["h3_spectral"] = family(vs, "worse", H3_TEXT)
         for s, (l, z) in vs.items():
-            out["h3_spectral"][s] |= {"pixel_vs_latent": l, "pixel_vs_noise": z}
+            r = out["h3_spectral"][s]
+            r |= {"pixel_vs_latent": l, "pixel_vs_noise": z, "conclusion": r["conclusion"] + (size_note(l, z) if r["supported"] else "")}
             if not out["sets"][s]["conditions"]["decoder_keeps_high_band"]["ok"]:
-                out["h3_spectral"][s] |= {"supported": False, "conclusion": "Not testable: the decoder loses too much of the high band"}
+                r |= {"supported": False, "conclusion": "Not testable: the decoder loses too much of the high band"}
     else:
         out["h3_spectral"] = {"not_run": "jepa_pixel or jepa_noise rollouts don't exist for every set"}
 
@@ -278,15 +287,15 @@ def print_h2(o: dict) -> None:
         c = r["conditions"]
         print(f"\n{s}{' (primary)' if s == 'P20' else ' (secondary)'}: H2 {r['verdict']}")
         print("  " + say(r["jepa_vs_diamond_same_ruler"], "JEPA's high-band score", "DIAMOND's", " log10"))
-        print(f"  decoder keeps {100 * min(c['decoder_keeps_high_band']['value'].values()):.0f}% of the high band (needs {100 * MIN_KEEP:.0f}%); "
-              f"through it {100 * min(f['share_of_raw_fade'] for f in c['diamond_fade_visible']['value'].values()):.0f}% of DIAMOND's fade is visible "
-              f"(needs {100 * MIN_FADE:.0f}%); predicted position variance is {min(c['predicted_player_moves']['value'].values()):.2f} of the "
-              f"real one (needs {MIN_MOTION})")
+        keep, moves = (min(c[k]["value"].values()) for k in ("decoder_keeps_high_band", "predicted_player_moves"))
+        fade = min(f["share_of_raw_fade"] for f in c["diamond_fade_visible"]["value"].values())
+        print(f"  worst seed: the decoder keeps {100 * keep:.0f}% of the high band (needs {100 * MIN_KEEP:.0f}%); {100 * fade:.0f}% of DIAMOND's fade "
+              f"shows through it (needs {100 * MIN_FADE:.0f}%); predicted position variance is {moves:.2f} of the real one (needs {MIN_MOTION})")
         for a, x in r["power_table"].items():
             m = x["median_log10"]
             print(f"  {a:20s} low {m['low']:+.2f}  mid {m['mid']:+.2f}  high {m['high']:+.2f}   {x['conclusion']}")
         for a in ("jepa_latent", "misplaced_control", "diamond_ruler", "diamond_raw"):
-            print(f"  departure step, {a:18s}" + "".join(f"  {b} {v:g}" for b, v in r["band_order"][a]["median_departure"].items()))
+            print(f"  departure step, {a:18s}" + "".join(f"  {b} {v:.1f}" for b, v in r["band_order"][a]["median_departure"].items()))
         print(f"  {r['band_order']['conclusion']}")
         if s in o["h3_spectral"]:
             print(f"  H3 (spectral): {o['h3_spectral'][s]['conclusion']} (Holm p = {o['h3_spectral'][s]['p_holm']:.2g})")
