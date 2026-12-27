@@ -65,7 +65,9 @@ SQUEUE = '''#!/bin/bash
 while [ $# -gt 0 ]; do case $1 in -o) fmt=$2; shift ;; -*) ;; *) echo "bad argument $1" >&2; exit 1 ;; esac; shift; done
 [ -z "$FAKE_NO_SQUEUE" ] || { echo "connection refused" >&2; exit 1; }
 [ ! -f "$FAKE/queue" ] || while read -r id part name; do
-  l=${fmt//%A/$id}; l=${l//%P/$part}; l=${l//%j/$name}; l=${l//%T/PENDING}; echo "${l//%r/QOSMaxJobsPerUserLimit}"
+  state=PENDING; [ "$name" != "$FAKE_ENDING" ] || state=COMPLETING
+  comment="(null)"; case $name in jepa-06b*|jepa-07*) comment=${FAKE_COMMENT:-$comment} ;; esac; fmt_=${fmt//%k/$comment}
+  l=${fmt_//%A/$id}; l=${l//%P/$part}; l=${l//%j/$name}; l=${l//%T/$state}; echo "${l//%r/QOSMaxJobsPerUserLimit}"
 done < "$FAKE/queue"
 '''
 SACCT = '#!/bin/bash\n[ -f "$FAKE/sacct" ] && cat "$FAKE/sacct"\n'      # never the real one, which a login node has
@@ -521,6 +523,23 @@ def test_seeds_that_differ_from_the_queued_jobs_are_refused(cl):
     for s in range(3):
         cl.trained(f"final_s{s}")
     refused("jepa-06c-final_s2 jepa-07-analysis", FINAL_SEEDS="0 1")       # 06b is done, so seed 1's job may go on
+    # Seed 2 is trained and validated, so only the comment tells that the queued jobs leave it out
+    cl.rollouts("VAL", "real", "real", 1)
+    for s in range(3):
+        cl.rollouts("VAL", "jepa_latent", f"final_s{s}@0060000", 1)
+    (cl.fake / "queue").write_text("70 gpu jepa-06c-final_s0\n71 gpu jepa-06c-final_s1\n72 normal jepa-07-analysis\n")
+    refused("jepa-07-analysis", FAKE_COMMENT="seeds 0 1")
+    r = cl.submit("final", "--dry-run", FAKE_COMMENT="seeds 0 1", FINAL_SEEDS="1 0")
+    assert r.returncode == 0 and set(graph(r.stdout)) == {"jepa-06b-select"} and "--comment=seeds 0 1" in r.stdout
+
+
+def test_nothing_is_decided_while_one_of_our_jobs_is_ending(cl):
+    """A cancelled job stays in the queue for a moment. A new job that waits for it would be cancelled with it."""
+    cl.make_dataset()
+    (cl.fake / "queue").write_text("55 gpu sweep_p8_l3\n56 normal other\n")
+    r = cl.submit("04b", FAKE_ENDING="sweep_p8_l3")
+    assert r.returncode == 1 and "just ending" in r.stderr and not cl.lines("sbatch")
+    assert cl.submit("04b", FAKE_ENDING="other").returncode == 0
 
 def test_finished_gpu_jobs_are_not_queued_again(cl):
     cl.select(), cl.make_diamond(), cl.rollouts("VAL", "real", "real", 5)

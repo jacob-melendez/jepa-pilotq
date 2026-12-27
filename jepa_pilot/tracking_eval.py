@@ -349,7 +349,7 @@ def run_h1(n: int, check_p1: bool) -> dict:
     for s in SETS:
         p, h = player[s], out["h1"][s]
         won = lambda t, d="better": t["direction"] == d and t["p"] <= h["level"]
-        h["only_through_sampling_noise"] = won(vs_d[s]) and not won(vs_c[s])
+        h["not_shown_without_sampling_noise"] = won(vs_d[s]) and not won(vs_c[s])
         h["significantly_worse_than"] = [who for t, who in ((vs_d[s], "DIAMOND"), (vs_g[s], "the average guess")) if won(t, "worse")]
         h |= {"jepa_vs_diamond_mean": vs_d[s], "jepa_vs_average_guess": vs_g[s],
                          "diamond_mean_vs_average_guess": paired(p["diamond_mean"]["rms"], p["average_guess"]["rms"]),
@@ -359,8 +359,8 @@ def run_h1(n: int, check_p1: bool) -> dict:
     out["h1"]["sets_agree"] = all(out["h1"]["P20"][k] == out["h1"]["R20"][k] for k in ("conclusion", "significantly_worse_than"))
     for s in SETS:                               # the caveats belong in the one sentence that gets quoted
         h = out["h1"][s]
-        if h["only_through_sampling_noise"]:
-            h["conclusion"] += ". It beats the mean of 8 DIAMOND runs only through the sampling noise left in that mean"
+        if h["not_shown_without_sampling_noise"]:
+            h["conclusion"] += ". It beats the mean of 8 DIAMOND runs, but isn't shown to beat it once the sampling noise left in that mean is removed"
         for t, who in ((vs_d[s], "DIAMOND"), (vs_g[s], "the average guess")):
             if who in h["significantly_worse_than"]:
                 h["conclusion"] += f". This contradicts H1: the JEPA is significantly worse than {who} ({t['median_diff']:+.2f} px, p = {t['p']:.2g})"

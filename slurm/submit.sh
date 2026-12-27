@@ -45,13 +45,19 @@ done
 for v in $SWEEP_PATCHES $SWEEP_WEIGHTS $FINAL_SEEDS; do
   [[ $v =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "not a number in SWEEP_* or FINAL_*: $v"
 done
+FINAL_SEEDS=$(printf '%s\n' $FINAL_SEEDS | sort -nu | paste -sd' ')
 
 # ---------------------------------------------------------------------------------------- jobs already in the queue
-declare -A IDS   # job name -> job id, for queued jobs and for those submitted below
+declare -A IDS      # job name -> job id, for queued jobs and for those submitted below
+declare -A SEEDS   # 06b and 07 -> "seeds 0 1 2", the comment they were submitted with
 GPU_QUEUED=0
-if queue=$(squeue --me -h -o '%A %P %j' 2>&1); then
-  while read -r id part name; do
+if queue=$(squeue --me -h -o '%A|%P|%T|%k|%j' 2>&1); then
+  while IFS='|' read -r id part state comment name; do
     [ -n "$name" ] || continue
+    if [ "$state" = COMPLETING ] && [[ $name =~ ^(jepa-|sweep_|final_) ]]; then   # finished, cancelled or requeued: can't be told yet
+      die "job $id ($name) is just ending. Wait a minute, then repeat this command."
+    fi
+    if [[ $comment == "seeds "* ]]; then SEEDS[$name]=$comment; fi
     if [ -z "${IDS[$name]:-}" ] || [ "$id" -gt "${IDS[$name]}" ]; then IDS[$name]=$id; fi   # the last job of a chain counts
     if [ "$part" = gpu ]; then GPU_QUEUED=$((GPU_QUEUED + 1)); fi
   done <<< "$queue"
@@ -78,6 +84,7 @@ submit() {
   dep=${dep:+afterok$dep}
   for ((i = 1; i <= links; i++)); do
     cmd=(sbatch --parsable --job-name="$name")
+    case $script in 06b_*|07_*) cmd+=(--comment="seeds $FINAL_SEEDS") ;; esac   # read back in seeds_match_queue
     d=$dep
     if [ "$links" -gt 1 ]; then d=${d:+$d,}singleton; cmd+=(--export="ALL,JEPA_CHAIN=$i/$links"); fi
     if [ -n "$d" ]; then cmd+=(--dependency="$d" --kill-on-invalid-dep=yes); fi
@@ -159,7 +166,7 @@ have = json.load(open(sys.argv[1]))["train"]["steps"]; sys.exit(have != int(sys.
 j04b() {
   local n p w after=""
   if [ -n "$COUNTING" ] && [ -n "${SELECT_ARGS:-}" ] && queued jepa-04b-select; then
-    die "a selection (04b) without these SELECT_ARGS is already queued. First:  scancel --name=jepa-04b-select   and the same for the sweep run you drop, if it is still queued. Then repeat this command."
+    die "a selection (04b) is already queued. First:  scancel --name=jepa-04b-select   and the same for the sweep run you drop, if it is still queued. When they have left the queue, repeat this command."
   fi
   if [ -z "$COUNTING$DRY${SELECT_ARGS:-}" ]; then
     for p in 8 4; do for w in 0.09 3 100; do
@@ -204,7 +211,10 @@ seeds_match_queue() {   # jobs queued earlier wait for the seeds of that time. S
     s=${n##*final_s}
     if [[ $n == *final_s* && " $FINAL_SEEDS " != *" $s "* ]]; then stale+=" $n"; fi
   done
-  [ -n "$stale" ] || { [ "$NEW_GPU" -gt 0 ] && { queued jepa-06b-select || queued jepa-07-analysis; }; } || return 0
+  for n in jepa-06b-select jepa-07-analysis; do
+    if queued $n && { [ "$NEW_GPU" -gt 0 ] || [ "${SEEDS[$n]:-seeds $FINAL_SEEDS}" != "seeds $FINAL_SEEDS" ]; }; then stale+=" $n"; fi
+  done
+  [ -n "$stale" ] || return 0
   for n in "${!IDS[@]}"; do
     case $n in
       jepa-06b-select|jepa-07-analysis) stale+=" $n" ;;

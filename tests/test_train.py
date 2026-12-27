@@ -30,9 +30,15 @@ def run(workdir, monkeypatch):
     synthetic.make_dataset(paths.dataset(), n_train=2, n_val=1, ep_len=40)
     monkeypatch.setattr(train, "BN_BATCHES", 3)
     old = {s: signal.getsignal(s) for s in (signal.SIGUSR1, signal.SIGTERM)}
+    # One thread, as in the jobs. With more, about 1 in 14 runs rounds differently, interrupted or not, and "bit for bit" can't be tested.
+    threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        monkeypatch.setenv(v, "1")
     yield lambda name, *sets, opts=(): train.main(["--config", TINY, "--run", name, *opts, "--set", "train.steps=20", "train.batch=4", *sets])
     for s, h in old.items():
         signal.signal(s, h)
+    torch.set_num_threads(threads)
 
 
 def final_state(name):

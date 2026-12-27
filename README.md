@@ -156,8 +156,8 @@ bash slurm/submit.sh 07
 ```
 
 **If one run can't finish** (its log says `not finite`, or there is no time for it), submitting again won't help. Go on without it; the selection file
-records what is missing. If the run or jobs that wait for it are still queued, `submit.sh` refuses and prints the `scancel` command to use first. For
-the sweep:
+records what is missing. If the run itself is still queued, cancel it first (command below). If jobs that wait for it are queued, `submit.sh` refuses and
+prints the `scancel` command to use. For the sweep:
 
 ```bash
 SELECT_ARGS=--allow-missing bash slurm/submit.sh 04b

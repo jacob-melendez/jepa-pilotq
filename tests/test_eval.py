@@ -279,7 +279,7 @@ def test_averaging_noisy_diamond_runs_is_not_a_jepa_win(world):
     for s in te.SETS:
         t = o[s]["jepa_vs_diamond_mean"]
         assert t["direction"] == "better" and t["p"] <= 0.025                    # what used to be called support
-        assert not o[s]["supported"] and o[s]["only_through_sampling_noise"] and "only through the sampling noise" in o[s]["conclusion"]
+        assert not o[s]["supported"] and o[s]["not_shown_without_sampling_noise"] and "once the sampling noise" in o[s]["conclusion"]
 
 
 def test_noise_correction_gives_the_noise_free_error():
