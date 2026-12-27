@@ -1,0 +1,16 @@
+# Job 04: short runs that choose the patch size and the SIGReg weight (3 weights x 2 patch sizes, one run each).
+# Per run: --run sweep_p8_l3 --set model.patch=8 train.sigreg_weight=3
+extends = "base.toml"
+
+[model]
+patch = 8                # patch 4 is the other sweep value; it has 4x the tokens, so about 5x the time per step
+
+[train]
+steps = 20000            # about 26 passes over 100k frames, a third of the final length. The cosine schedule shrinks with it, so the
+                         # last checkpoint is a fully annealed model and runs can be compared at their ends
+sigreg_weight = 0.09     # LeWM's default; the sweep also tries 3 and 100
+
+[log]
+probe_every = 2000       # collapse check: 11 rows per run, step 0 included
+keep = [0.5, 1.0]        # the end is what gets compared; the half-way point shows whether longer training still helps. Each kept
+                         # checkpoint costs about 72 MB and one set of validation rollouts
