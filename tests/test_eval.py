@@ -282,6 +282,19 @@ def test_averaging_noisy_diamond_runs_is_not_a_jepa_win(world):
         assert not o[s]["supported"] and o[s]["only_through_sampling_noise"] and "only through the sampling noise" in o[s]["conclusion"]
 
 
+def test_noise_correction_gives_the_noise_free_error():
+    """Runs that spread far more than the truth: with their noise removed, their mean scores as the knowledge behind them does."""
+    rng = np.random.default_rng(0)
+    know = np.cumsum(rng.normal(0, 0.5, (200, 64, 2)), 1)
+    truth, guess, seeds = know + rng.normal(0, 2, know.shape), 0 * know, np.arange(200)
+    runs = know + rng.normal(0, 8, (8, *know.shape))
+    noise, score = runs.var(0, ddof=1).sum(-1) / 8, lambda pos, less=0: np.nanmean((te.sq_err(pos, truth) - less)[:, slice(*C.SCORE)])
+    want = score(te.calibrate(know, guess, truth, seeds)[0])
+    pos, b = te.calibrate(runs.mean(0), guess, truth, seeds, noise)
+    old, b0 = te.calibrate(runs.mean(0), guess, truth, seeds)
+    assert score(pos, b ** 2 * noise) == pytest.approx(want, rel=0.03) and score(old, b0 ** 2 * noise) > 1.1 * want
+
+
 def test_a_jepa_that_is_worse_than_diamond_contradicts_h1(world):
     world("average")
     for s in te.SETS:
@@ -299,7 +312,7 @@ def test_a_jepa_that_is_worse_than_diamond_contradicts_h1(world):
 def test_motion_level_sees_a_player_that_stops():
     rng = np.random.default_rng(0)
     truth = np.stack([synthetic.simulate(synthetic.random_actions(500, rng), rng)[:, 0] for _ in range(6)])
-    level = lambda p: np.median(te.motion_level(p, truth))
+    level = lambda p: np.min(np.median(te.motion_level(p, truth), 0))
     assert level(truth) == 1 and level(np.roll(truth, 1, 0)) > 0.5
     for t in (40, 200, 340):
         p = truth.copy()

@@ -19,11 +19,12 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source slurm/common.sh paths
 
+steps_in() { sed -nE 's/^steps *= *([0-9][0-9_]*) *(#.*)?$/\1/p' "$1" | tr -d _; }   # TOML allows 20_000; anything else gives nothing
 SWEEP_PATCHES=${SWEEP_PATCHES:-8 4}
 SWEEP_WEIGHTS=${SWEEP_WEIGHTS:-0.09 3 100}
-SWEEP_STEPS=${SWEEP_STEPS:-$(sed -n 's/^steps *= *\([0-9]*\).*/\1/p' configs/sweep.toml)}
+SWEEP_STEPS=${SWEEP_STEPS:-$(steps_in configs/sweep.toml)}
 FINAL_SEEDS=${FINAL_SEEDS:-0 1 2}
-FINAL_STEPS=${FINAL_STEPS:-$(sed -n 's/^steps *= *\([0-9]*\).*/\1/p' configs/final.toml)}
+FINAL_STEPS=${FINAL_STEPS:-$(steps_in configs/final.toml)}
 MAX_GPU_QUEUED=32   # FarmShare's limit per user; 4 run at once
 
 usage() { sed -n '2,/^# Finished/{s/^# \{0,1\}//;p}' slurm/submit.sh; exit "${1:-0}"; }
@@ -39,7 +40,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -n "$STAGE" ] || usage 2
-for v in $SWEEP_PATCHES $SWEEP_WEIGHTS $SWEEP_STEPS $FINAL_SEEDS $FINAL_STEPS; do
+[[ $SWEEP_STEPS =~ ^[0-9]+$ && $FINAL_STEPS =~ ^[0-9]+$ ]] ||
+  die "the number of steps must be a whole number such as 20000 (\`steps\` in configs/sweep.toml and configs/final.toml, or SWEEP_STEPS and FINAL_STEPS)"
+for v in $SWEEP_PATCHES $SWEEP_WEIGHTS $FINAL_SEEDS; do
   [[ $v =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "not a number in SWEEP_* or FINAL_*: $v"
 done
 
@@ -155,6 +158,9 @@ have = json.load(open(sys.argv[1]))["train"]["steps"]; sys.exit(have != int(sys.
 }
 j04b() {
   local n p w after=""
+  if [ -n "$COUNTING" ] && [ -n "${SELECT_ARGS:-}" ] && queued jepa-04b-select; then
+    die "a selection (04b) without these SELECT_ARGS is already queued. First:  scancel --name=jepa-04b-select   and the same for the sweep run you drop, if it is still queued. Then repeat this command."
+  fi
   if [ -z "$COUNTING$DRY${SELECT_ARGS:-}" ]; then
     for p in 8 4; do for w in 0.09 3 100; do
       n=sweep_p${p}_l$w
@@ -167,12 +173,16 @@ j04b() {
 }
 j05() {
   local s sel=$RESULTS/selection_sweep.json patch weight good
+  ! queued jepa-04b-select || die "a sweep selection (04b) is still queued or running, so the choice may change. Wait until it is done, then repeat this command."
   [ -f "$sel" ] || die "$STAGE needs $sel. Run first and wait for it:  bash slurm/submit.sh sweep"
   read -r patch weight good < <("$WORK/venv/bin/python" -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s["patch"], s["sigreg_weight"], s.get("score", 1) > 0)' "$sel") ||
     die "can't read patch and sigreg_weight from $sel"
   [ "$good" = True ] || [ "${FINAL_ANYWAY:-0}" = 1 ] ||
     die "no sweep run beats the average guess on validation, so final runs would most likely be wasted (PLAN section 9). To go on anyway: FINAL_ANYWAY=1"
   for s in $FINAL_SEEDS; do
+    if [ ! -f "$WORK/runs/final_s$s/DONE" ] && [ ! -f "$WORK/runs/final_s$s/last.pt" ] && compgen -G "$WORK/rollouts/[PR]20/*/final_s$s@*" > /dev/null; then
+      die "the test sets were already scored with an earlier model final_s$s. If they really should be scored again, first:  rm -r $WORK/rollouts/[PR]20/*/final_s$s@*"
+    fi
     same_config "final_s$s" "$patch" "$weight" "$FINAL_STEPS"
     if [ -f "$WORK/runs/final_s$s/DONE" ]; then finished "final_s$s"
     else submit "final_s$s" 05_train.sbatch "" "final_s$s" "$s" "$patch" "$weight" "$FINAL_STEPS"; fi
@@ -184,7 +194,25 @@ j06a() {
     if validated "final_s$s"; then finished "jepa-06a-final_s$s"; else submit "jepa-06a-final_s$s" 06a_validate.sbatch "final_s$s" "final_s$s"; fi
   done
 }
-j06b() { submit jepa-06b-select 06b_select.sbatch "$(printf 'jepa-06a-final_s%s ' $FINAL_SEEDS)" --runs $(printf 'final_s%s ' $FINAL_SEEDS) ${SELECT_ARGS:-}; }
+j06b() {
+  [ -z "$COUNTING" ] || seeds_match_queue
+  submit jepa-06b-select 06b_select.sbatch "$(printf 'jepa-06a-final_s%s ' $FINAL_SEEDS)" --runs $(printf 'final_s%s ' $FINAL_SEEDS) ${SELECT_ARGS:-}
+}
+seeds_match_queue() {   # jobs queued earlier wait for the seeds of that time. Submitting around them would do nothing, or leave a seed out
+  local n s stale=""
+  for n in "${!IDS[@]}"; do
+    s=${n##*final_s}
+    if [[ $n == *final_s* && " $FINAL_SEEDS " != *" $s "* ]]; then stale+=" $n"; fi
+  done
+  [ -n "$stale" ] || { [ "$NEW_GPU" -gt 0 ] && { queued jepa-06b-select || queued jepa-07-analysis; }; } || return 0
+  for n in "${!IDS[@]}"; do
+    case $n in
+      jepa-06b-select|jepa-07-analysis) stale+=" $n" ;;
+      jepa-06c-*) if queued jepa-06b-select; then stale+=" $n"; fi ;;
+    esac
+  done
+  die "jobs for other seeds than \"$FINAL_SEEDS\" are already queued. First:  for j in $(printf '%s\n' $stale | sort -u | paste -sd' '); do scancel --name=\$j; done   When they have left the queue, repeat this command."
+}
 j06c() {
   local s n
   n=$({ find "$WORK"/rollouts/{P20,R20}/diamond/r[0-7] -name 's*.npz' 2>/dev/null || true; } | wc -l)
@@ -195,7 +223,7 @@ j06c() {
     else submit "jepa-06c-final_s$s" 06c_rollouts.sbatch "jepa-06b-select jepa-02-diamond" "final_s$s"; fi
   done
 }
-j07() { submit jepa-07-analysis 07_analysis.sbatch "jepa-02-diamond $(printf 'jepa-06c-final_s%s ' $FINAL_SEEDS)"; }
+j07() { submit jepa-07-analysis 07_analysis.sbatch "jepa-02-diamond jepa-06b-select $(printf 'jepa-06c-final_s%s ' $FINAL_SEEDS)"; }
 
 FROM_DATA=""
 case $STAGE in

@@ -80,6 +80,7 @@ class Cluster:
             d.mkdir(parents=True)
         shutil.copytree(REPO / "slurm", self.repo / "slurm")
         shutil.copytree(REPO / "configs", self.repo / "configs")
+        self.steps(sweep=20000, final=60000)       # the real lengths may be edited (README step 4)
         shutil.copy(REPO / "jepa_pilot" / "paths.py", self.repo / "jepa_pilot")
         (self.repo / ".work_path").write_text(f"{self.work}\n")
         (self.fake / "stage.py").write_text(STAGE)
@@ -94,6 +95,11 @@ class Cluster:
 
     def plan(self, **todo):
         (self.fake / "plan.json").write_text(json.dumps({k.replace("_", " "): v for k, v in todo.items()}))
+
+    def steps(self, **lengths):
+        for name, steps in lengths.items():
+            f = self.repo / "configs" / f"{name}.toml"
+            f.write_text(re.sub(r"(?m)^steps = [0-9_e]+", f"steps = {steps}", f.read_text()))
 
     def lines(self, name) -> list[str]:
         f = self.fake / name
@@ -426,7 +432,7 @@ def test_dry_run_final(cl):
         assert g[f"jepa-06a-final_s{s}"] == ([f"final_s{s}"], f"06a_validate.sbatch final_s{s}")
         assert g[f"jepa-06c-final_s{s}"] == (["jepa-06b-select"], f"06c_rollouts.sbatch final_s{s}")
     assert g["jepa-06b-select"] == ([f"jepa-06a-final_s{s}" for s in S], "06b_select.sbatch --runs final_s0 final_s1 final_s2")
-    assert g["jepa-07-analysis"][0] == [f"jepa-06c-final_s{s}" for s in S]
+    assert g["jepa-07-analysis"][0] == ["jepa-06b-select", *(f"jepa-06c-final_s{s}" for s in S)]
 
 
 def test_chain_links_and_dependents_wait_for_the_last_one(cl):
@@ -460,7 +466,7 @@ def test_queued_jobs_are_not_submitted_twice_but_are_waited_for(cl):
     assert set(re.search(r"afterok:(\S+)", cl.lines("sbatch")[-1])[1].split(":")) == {"55", "101", "102"}
     cl.select()
     g = cl.submit("final", "--dry-run").stdout                     # DIAMOND isn't finished, but queued: 06c and 07 wait for it
-    assert g.count("afterok:<jepa-06b-select>:60 ") == 3 and "afterok:60:<jepa-06c-final_s0>" in g
+    assert g.count("afterok:<jepa-06b-select>:60 ") == 3 and "afterok:60:<jepa-06b-select>:<jepa-06c-final_s0>" in g
 
 
 def test_refusals_come_before_any_submission(cl):
@@ -487,8 +493,34 @@ def test_fewer_seeds_reach_the_selection(cl):
     cl.select(), cl.make_diamond()
     g = graph(cl.submit("final", "--dry-run", FINAL_SEEDS="0 1", SELECT_ARGS="--allow-missing").stdout)
     assert g["jepa-06b-select"] == (["jepa-06a-final_s0", "jepa-06a-final_s1"], "06b_select.sbatch --runs final_s0 final_s1 --allow-missing")
-    assert g["jepa-07-analysis"][0] == ["jepa-06c-final_s0", "jepa-06c-final_s1"]
+    assert g["jepa-07-analysis"][0] == ["jepa-06b-select", "jepa-06c-final_s0", "jepa-06c-final_s1"]
 
+
+def test_seeds_that_differ_from_the_queued_jobs_are_refused(cl):
+    """Skipping what is queued would do nothing for a dropped seed, and leave an added one out of the selection."""
+    def queue(seeds, *more):
+        names = [n.format(s) for s in seeds for n in ("final_s{}", "jepa-06a-final_s{}", "jepa-06c-final_s{}")] + list(more)
+        (cl.fake / "queue").write_text("".join(f"{50 + i} gpu {n}\n" for i, n in enumerate(names)))
+    def refused(jobs, **env):
+        r = cl.submit("final", **env)
+        assert r.returncode == 1 and f"for j in {jobs}; do scancel" in r.stderr and not cl.lines("sbatch"), (r.stdout, r.stderr)
+    cl.select(), cl.make_diamond()
+    late = ("jepa-06b-select", "jepa-07-analysis")
+    queue([0, 1, 2], *late)
+    assert "sbatch" not in cl.submit("final", "--dry-run").stdout          # the same command again: nothing to add, no refusal
+    refused("final_s2 jepa-06a-final_s2 jepa-06b-select jepa-06c-final_s0 jepa-06c-final_s1 jepa-06c-final_s2 jepa-07-analysis", FINAL_SEEDS="0 1")
+    queue([0, 1], *late)
+    refused("jepa-06b-select jepa-06c-final_s0 jepa-06c-final_s1 jepa-07-analysis")
+    (cl.fake / "queue").write_text("50 gpu final_s0\n51 gpu final_s1\n52 gpu jepa-06a-final_s0\n53 gpu jepa-06a-final_s1\n")   # after cancelling
+    r = cl.submit("final", FINAL_SEEDS="0 1")
+    select, *_, analysis = cl.lines("sbatch")
+    assert r.returncode == 0 and "--dependency=afterok:52:53 " in select and select.endswith("--runs final_s0 final_s1") and len(cl.lines("sbatch")) == 4
+    assert "--dependency=afterok:101:102:103 " in analysis
+    (cl.fake / "sbatch").unlink()
+    (cl.fake / "queue").write_text("70 gpu jepa-06c-final_s2\n71 gpu jepa-06c-final_s1\n72 normal jepa-07-analysis\n")
+    for s in range(3):
+        cl.trained(f"final_s{s}")
+    refused("jepa-06c-final_s2 jepa-07-analysis", FINAL_SEEDS="0 1")       # 06b is done, so seed 1's job may go on
 
 def test_finished_gpu_jobs_are_not_queued_again(cl):
     cl.select(), cl.make_diamond(), cl.rollouts("VAL", "real", "real", 5)
@@ -509,9 +541,14 @@ def test_finished_gpu_jobs_are_not_queued_again(cl):
             for r in dia + [f"r{k}" for k in range(8)]:
                 cl.rollouts(name, "diamond_ruler", f"final_s{s}@0060000+{r}", 20)
     r = cl.submit("final", "--dry-run")
-    assert set(graph(r.stdout)) == {"jepa-06b-select", "jepa-07-analysis"} and "finished   jepa-06c-final_s2" in r.stdout
+    g = graph(r.stdout)
+    assert set(g) == {"jepa-06b-select", "jepa-07-analysis"} and "finished   jepa-06c-final_s2" in r.stdout
+    assert g["jepa-07-analysis"][0] == ["jepa-06b-select"]          # never beside it: it would read the old choice
     (cl.work / "rollouts/R20/jepa_noise/final_s1@0060000/s3_t0.npz").unlink()
     assert names() == {"jepa-06b-select", "jepa-06c-final_s1", "jepa-07-analysis"}
+    shutil.rmtree(cl.work / "runs/final_s1")                        # to train it anew, but the test sets were scored with it
+    r = cl.submit("final")
+    assert r.returncode == 1 and "already scored" in r.stderr and "rm -r " in r.stderr and not cl.lines("sbatch")
 
 
 def test_other_settings_than_the_existing_runs_are_refused_at_submission(cl):
@@ -540,6 +577,26 @@ def test_a_queued_selection_never_misses_an_extra_run(cl):
     r = cl.submit("sweep", SWEEP_PATCHES="8", SWEEP_WEIGHTS="30")
     assert "WARNING    sweep_p4_l100" in r.stdout and "WARNING    sweep_p8_l3 " not in r.stdout
     assert set(re.search(r"afterok:(\S+)", cl.lines("sbatch")[-1])[1].split(":")) == {"55", "101"}
+
+
+def test_a_queued_sweep_selection_blocks_what_depends_on_it(cl):
+    cl.make_dataset(), cl.make_diamond(), cl.select()
+    (cl.fake / "queue").write_text("55 gpu sweep_p8_l30\n60 normal jepa-04b-select\n")
+    r = cl.submit("final")                                          # would train with the old choice
+    assert r.returncode == 1 and "the choice may change" in r.stderr and not cl.lines("sbatch")
+    assert "skipped    jepa-04b-select" in cl.submit("04b").stdout
+    r = cl.submit("04b", SELECT_ARGS="--allow-missing")             # skipping would drop the argument
+    assert r.returncode == 1 and "scancel --name=jepa-04b-select" in r.stderr and not cl.lines("sbatch")
+
+
+@pytest.mark.parametrize("steps, given", [("30_000", "30000"), ("30000", "30000"), ("3e4", None)])
+def test_the_length_of_a_run_is_read_whole_or_refused(cl, steps, given):
+    cl.make_dataset(), cl.steps(sweep=steps)
+    r = cl.submit("sweep", "--dry-run")
+    if given:
+        assert graph(r.stdout)["sweep_p8_l3"][1].endswith(f" 8 3 {given}")
+    else:
+        assert r.returncode == 1 and "whole number" in r.stderr
 
 
 def test_probe_answers_the_requeue_question_even_if_pytorch_is_slow(cl):
@@ -587,7 +644,7 @@ def test_status_reports_and_hides_personal_details(tmp_path):
     (run / "eval/0010000").mkdir(parents=True)
     for f in ("DONE", "last.pt", "step_0010000.pt", "step_0020000.pt", "eval/0010000/probe.npz"):
         (run / f).touch()
-    (run / "log.csv").write_text("step,pred,sigreg\n50,1.0,2.0\n100,0.5,1.5\n")
+    (run / "log.csv").write_bytes(b"step,pred,sigreg\r\n50,1.0,2.0\r\n100,0.5,1.5\r\n")
     for step in (10000, 20000):
         d = cl.work / "rollouts/VAL/jepa_latent" / f"sweep_p8_l3@{step:07d}"
         d.mkdir(parents=True)
@@ -602,7 +659,7 @@ def test_status_reports_and_hides_personal_details(tmp_path):
     (logs / "final_s1-13.out").write_text(
         f"Traceback (most recent call last):\nFileNotFoundError: {cl.work}/x /home/users/jdoe/y jdoe@stanford.edu for jdoe\n")
     out = status(cl, **home)
-    assert "55 sweep_p8_l3 PENDING" in out and "QOSMaxJobsPerUserLimit" in out and "77 other" not in out
+    assert "55 sweep_p8_l3 PENDING" in out and "QOSMaxJobsPerUserLimit" in out and "77 other" not in out and "\r" not in out
     assert "7 final_s0 COMPLETED" in out and "8 other" not in out and "no accounting" not in out
     assert "sweep_13 step 20000: skill 0.312, beats the average guess at steps 4-13: False (p 0.21); rank 5 LOW" in out and "nothing works" in out
     assert "P20/diamond: r0 20, r1 20" in out and "VAL/jepa_latent: sweep_p8_l3 6(2 ckpt)" in out

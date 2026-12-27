@@ -97,8 +97,6 @@ def test_arms_hold_what_the_interface_says(ready):
         np.testing.assert_allclose(got["jepa_latent"][k].latents[:C.CTX], zr[:C.CTX], atol=1e-4)
         for a in ("jepa_pixel", "jepa_oncetrip"):
             np.testing.assert_allclose(got[a][k].latents[:C.CTX], back, atol=1e-3)
-        noise = got["jepa_noise"][k].latents[:C.CTX] - zr[:C.CTX]
-        np.testing.assert_allclose(np.linalg.norm(noise, axis=1), np.linalg.norm(back - zr[:C.CTX], axis=1), rtol=1e-3)
         # same context, so the first prediction agrees; feeding pixels back can only show from the next step on
         a, b = got["jepa_pixel"][k].latents, got["jepa_oncetrip"][k].latents
         np.testing.assert_allclose(a[C.CTX], b[C.CTX], atol=1e-3)
@@ -162,12 +160,12 @@ def test_a_signal_stops_between_arms_and_the_next_call_finishes(ready, monkeypat
 
 # ------------------------------------------------------------------------------------------------ the control and the noise
 def test_a_perfect_decoder_leaves_nothing_between_the_arms():
-    """Known answer: if E(D(z)) = z, all four rollouts are the same and the matched noise is zero."""
-    m, dirs = tiny_model(), torch.randn(2, 16, C.EMBED)
+    """Known answer: if E(D(z)) = z, all four rollouts are the same (the donor errors are zero too)."""
+    m, zero = tiny_model(), torch.zeros(2, 16, C.EMBED)
     z, a = torch.randn(2, C.CTX, C.EMBED), torch.randint(0, C.N_ACTIONS, (2, 16))
     base = rollout.run_arm("jepa_latent", m, z, a)
     for arm in rollout.LATENT_ARMS[1:]:
-        assert torch.equal(rollout.run_arm(arm, m, z, a, lambda x: x, dirs), base), arm
+        assert torch.equal(rollout.run_arm(arm, m, z, a, lambda x: x, zero), base), arm
 
 
 def test_oncetrip_is_the_plain_rollout_from_another_context():
@@ -178,35 +176,25 @@ def test_oncetrip_is_the_plain_rollout_from_another_context():
     torch.testing.assert_close(once, rollout.run_arm("jepa_latent", m, trip(z), a))
 
 
-def test_noise_is_as_long_as_the_round_trip_error_at_every_step():
-    m, T_ = tiny_model(), 12
-    trip = lambda x: x + 0.3 * torch.sin(5 * x)
-    dirs = torch.randn(2, T_, C.EMBED) * torch.linspace(0, 1, C.EMBED)
-    z, a = torch.randn(2, C.CTX, C.EMBED), torch.randint(0, C.N_ACTIONS, (2, T_))
-    out = rollout.run_arm("jepa_noise", m, z, a, trip, dirs)
-    # Rebuild what the model was shown and check that it explains the next prediction
-    seen = [out[:, t] for t in range(C.CTX)]
-    for t in range(C.CTX, T_):
-        torch.testing.assert_close(m.predict(torch.stack(seen[-C.CTX:], 1), m.embed_actions(a)[:, t - C.CTX:t])[:, -1], out[:, t], atol=1e-4, rtol=1e-4)
-        shown = rollout.matched_noise(out[:, t], trip, dirs[:, t])
-        torch.testing.assert_close((shown - out[:, t]).norm(dim=1), (trip(out[:, t]) - out[:, t]).norm(dim=1), atol=1e-4, rtol=1e-4)
-        seen.append(shown)
-    torch.testing.assert_close((out[:, 0] - z[:, 0]).norm(dim=1), (trip(z[:, 0]) - z[:, 0]).norm(dim=1), atol=1e-4, rtol=1e-4)
-
-
-def test_noise_comes_from_another_sequence_and_is_as_persistent_as_a_round_trip_error(ready):
-    """The arm's directions are the next sequence's real round-trip errors at the same step."""
+def test_noise_adds_the_errors_that_the_next_sequence_received_in_the_pixel_arm(ready):
+    """Same errors, other pictures: over the set, both arms receive disturbances of exactly the same size at every step."""
     assert roll() == 0
     model, dec = load_model(paths.checkpoint(RUN, STEP)), Decoder.load(paths.eval_dir(RUN, STEP) / "decoder.pt")
-    z = [r.latents for r in arms(ready, "jepa_real")]
-    errors = [encode_frames(model, dec.decode(x)) - x for x in z]
-    got = arms(ready, "jepa_noise")
+    real, pix, got = (arms(ready, a) for a in ("jepa_real", "jepa_pixel", "jepa_noise"))
+    received = []
+    for r, p in zip(real, pix):
+        z = np.concatenate([r.latents[:C.CTX], p.latents[C.CTX:]])
+        received.append(encode_frames(model, dec.decode(z)) - z)
     for k in range(N):
-        d, donor = got[k].latents[:C.CTX] - z[k][:C.CTX], errors[(k + 1) % N][:C.CTX]
-        cos = (d * donor).sum(1) / np.linalg.norm(d, axis=1) / np.linalg.norm(donor, axis=1)
-        np.testing.assert_allclose(cos, 1, atol=1e-3)
+        e, out = received[(k + 1) % N], torch.as_tensor(got[k].latents)[None]
+        np.testing.assert_allclose(got[k].latents[:C.CTX] - real[k].latents[:C.CTX], e[:C.CTX], atol=1e-3)
+        shown = out + torch.as_tensor(e)[None]
+        shown[:, :C.CTX] = out[:, :C.CTX]          # the stored context already contains the error
+        acts = model.embed_actions(torch.as_tensor(got[k].actions)[None])
+        for t in range(C.CTX, out.shape[1]):       # what the model was shown explains its next prediction
+            torch.testing.assert_close(model.predict(shown[:, t - C.CTX:t], acts[:, t - C.CTX:t])[:, -1], out[:, t], atol=2e-3, rtol=1e-3)
     with pytest.raises(SystemExit, match="two sequences"):
-        rollout.donor_errors(errors[:1])
+        rollout.donor_errors(received[:1])
 
 
 def test_a_new_probe_or_decoder_never_keeps_old_rollouts(ready, monkeypatch):

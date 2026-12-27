@@ -135,6 +135,8 @@ An extra sweep run at another weight, followed by a new selection:
 SWEEP_PATCHES=8 SWEEP_WEIGHTS=30 bash slurm/submit.sh sweep
 ```
 
+`selection_sweep.json` already exists from the first choice, so wait until job `04b` has left the queue before the final stage.
+
 ## If something stops
 
 **Jobs continue by themselves.** A GPU job asks for 4 hours. Ten minutes before the end Slurm warns it; it saves, goes back into the queue and
@@ -154,7 +156,8 @@ bash slurm/submit.sh 07
 ```
 
 **If one run can't finish** (its log says `not finite`, or there is no time for it), submitting again won't help. Go on without it; the selection file
-records what is missing. For the sweep:
+records what is missing. If the run or jobs that wait for it are still queued, `submit.sh` refuses and prints the `scancel` command to use first. For
+the sweep:
 
 ```bash
 SELECT_ARGS=--allow-missing bash slurm/submit.sh 04b
@@ -167,7 +170,7 @@ FINAL_SEEDS="0 1" bash slurm/submit.sh final
 ```
 
 **To train a run anew,** delete its folder in `$WORK/runs`. Its validation rollouts are then deleted too. If the test sets were already scored with the
-old model, the job stops and lists what to delete by hand.
+old model, `submit.sh` refuses and prints what to delete by hand.
 
 **If FarmShare refuses requeueing,** submit a chain. Each job continues the one before, and the next stage waits for the last. Links that aren't
 needed finish at once.

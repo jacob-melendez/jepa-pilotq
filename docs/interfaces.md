@@ -63,7 +63,7 @@ Sets: `P20` and `R20` (20 sequences, 500 steps), and `VAL` (64-step pieces of va
 | `jepa_latent` | `<name>@<step>` | `D(z_t)` | linear probe on `z_t` |
 | `jepa_pixel` | same | same | same; the context and every prediction are decoded and re-encoded before the model sees them |
 | `jepa_oncetrip` | same | same | same; only the context is decoded and re-encoded |
-| `jepa_noise` | same | same | same as `jepa_pixel`, but the model sees `z + e`, where `e` is the next sequence's real round-trip error at that step, scaled to the length of `E(D(z)) − z` |
+| `jepa_noise` | same | same | same as `jepa_pixel`, but the model sees `z + e`, where `e` is the round-trip error that the next sequence received at that step of its `jepa_pixel` rollout |
 | `diamond_ruler` | `<name>@<step>+<diamond run>` | `D(E(gen_t))` | tracker |
 | `ruler_frozen` | `<name>@<step>` | `D(E(x_3))` at every step | tracker |
 | `ruler_average` | `<name>@<step>` | `D(E(mean_frame))` at every step | tracker |

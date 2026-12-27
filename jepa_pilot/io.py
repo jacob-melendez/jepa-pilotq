@@ -183,8 +183,9 @@ def drop_rollouts(run: str, step: int | None = None, sets: tuple[str, ...] = ("V
     model would pass for the new one's. VAL is deleted. The test sets are never scored twice by accident: there it stops instead."""
     old = {s: sorted((paths.work() / "rollouts" / s).glob(f"*/{run}@{'*' if step is None else f'{step:07d}*'}")) for s in sets}
     if scored := [d for s, dirs in old.items() if s != "VAL" for d in dirs]:
-        raise SystemExit("\n".join([f"The test sets were already scored with an earlier version of {run}. If they really should be scored again, "
-                                    "delete these folders by hand first:", *map(str, scored)]))
+        # the reason comes last, because status.sh shows only the end of a log
+        raise SystemExit("\n".join([*map(str, scored), f"The test sets were already scored with an earlier version of {run}. If they really "
+                                    f"should be scored again, delete the {len(scored)} folders above by hand first."]))
     for d in old.get("VAL", ()):
         shutil.rmtree(d)
         print(f"deleted {d}: made by an earlier version of {run}", flush=True)

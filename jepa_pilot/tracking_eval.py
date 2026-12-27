@@ -34,7 +34,7 @@ H1_TEXT = {(True, True): "H1 supported: the JEPA tracks better than DIAMOND and 
            (False, False): "H1 not supported (this isn't proof that they are equal)"}
 H3_TEXT = {(True, True): "Supported: pixel feedback is worse than latent feedback and worse than equally large errors taken from "
                           "another sequence",
-           (True, False): "Worse than latent feedback only: any repeated error of this size would do it",
+           (True, False): "Worse than latent feedback, but not shown to be worse than equally large errors taken from another sequence",
            (False, True): "Not supported: worse than equally large errors of another sequence, but not worse than latent feedback",
            (False, False): "Not supported: pixel feedback isn't shown to be worse"}
 
@@ -92,9 +92,10 @@ def windows(T: int) -> list[tuple[int, int]]:
     return [(a, min(a + C.WINDOW, T)) for a in range(C.CTX, T, C.WINDOW)]
 
 
-def calibrate(pred, guess, truth, groups) -> tuple[np.ndarray, np.ndarray]:
+def calibrate(pred, guess, truth, groups, noise=0.0) -> tuple[np.ndarray, np.ndarray]:
     """position = guess + b (pred - guess), arrays [n, T, 2]. b is the least-squares factor per 10-step window, clipped to [0, 1] and
-    fitted without any sequence of the same group (group = sequence, or = episode for VAL pieces). Returns (positions, b [n, T])."""
+    fitted without any sequence of the same group (group = sequence, or = episode for VAL pieces). `noise` [n, T] is the sampling noise in
+    pred, in squared px: it is left out of the fit, since it would make b too small. Returns (positions, b [n, T])."""
     groups = np.asarray(groups)
     others = (groups[:, None] != groups[None]).astype(float)
     if not others.any(1).all():
@@ -103,7 +104,7 @@ def calibrate(pred, guess, truth, groups) -> tuple[np.ndarray, np.ndarray]:
     d, y = np.where(ok, pred - guess, 0), np.where(ok, truth - guess, 0)
     b = np.ones(pred.shape[:2])
     for a, e in windows(pred.shape[1]):
-        num, den = others @ (d * y)[:, a:e].sum((1, 2)), others @ (d * d)[:, a:e].sum((1, 2))
+        num, den = others @ (d * y)[:, a:e].sum((1, 2)), others @ ((d * d).sum(2) - np.where(ok[..., 0], noise, 0))[:, a:e].sum(1)
         b[:, a:e] = np.where(den > 1e-9, np.clip(num / np.maximum(den, 1e-9), 0, 1), 0)[:, None]
     return guess + b[..., None] * (pred - guess), b
 
@@ -163,7 +164,8 @@ def motion_ratio(pred, truth) -> np.ndarray:
 
 def motion_level(pred, truth, width: int = 50) -> np.ndarray:
     """Does the predicted position keep moving? Its variance inside 50-step windows over the true one's: the median window of each half of the
-    rollout, and the lower half counts. One jump, or motion that stops half-way, passes motion_ratio but not this."""
+    rollout, [n, 2]. Take the median over sequences first, then the lower half: the smaller of two noisy ratios reads too low. One jump, or
+    motion that stops half-way, passes motion_ratio but not this."""
     ok = (np.isfinite(pred) & np.isfinite(truth)).all(-1)
     T, out = pred.shape[1], []
     w = min(width, T - C.CTX)
@@ -173,7 +175,7 @@ def motion_level(pred, truth, width: int = 50) -> np.ndarray:
         v = np.array([[var(x[a:a + w], k[a:a + w]) for x in (p, t)] for a in starts])
         with np.errstate(divide="ignore", invalid="ignore"), warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)      # nothing found in half a rollout: NaN, which passes no test
-            out.append(np.min([np.divide(*np.nanmedian(h, 0)) for h in np.array_split(v, min(2, len(v)))]))
+            out.append([np.divide(*np.nanmedian(h, 0)) for h in np.array_split(v, min(2, len(v)))])
     return np.array(out)
 
 
@@ -315,9 +317,9 @@ def evaluate_set(S: EvalSet, labels: list[str]) -> tuple[dict, dict, list, list]
             "steps": out[obj]["jepa_latent"]["horizon_step"] - out[obj]["diamond_mean"]["horizon_step"], "ci95": np.percentile(d, [2.5, 97.5])}
         if obj == "player":
             player = sc
-    b = player["diamond_mean"]["b"][0]
-    noise = np.where(np.isfinite(S.truth[:, :, 0, 0]), b ** 2 * dia["mean_noise"][:, :, 0], np.nan)
-    player["diamond_corrected"] = np.sqrt(np.maximum(player["diamond_mean"]["rms"] ** 2 - np.nanmean(noise[:, slice(*C.SCORE)], 1), 0))
+    noise, truth = dia["mean_noise"][:, :, 0], S.truth[:, :, 0]
+    pos, b = calibrate(arms["diamond_mean"][0][:, :, 0], S.guess[:, :, 0], truth, S.seeds, noise)
+    player["diamond_corrected"] = np.sqrt(np.maximum(np.nanmean((sq_err(pos, truth) - b ** 2 * noise)[:, slice(*C.SCORE)], 1), 0))
     return out, player, skill_rows, score_rows
 
 

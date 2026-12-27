@@ -64,10 +64,11 @@ changes only the feedback path and needs no extra training. It uses four rollout
 | Latent | Nothing: the normal JEPA |
 | Pixel feedback | Decode, then re-encode, every step |
 | One round trip | Decode and re-encode the context once |
-| Matched noise | Add an error of the same size at every step, taken from another sequence's round trips |
+| Matched noise | Add, at every step, the round-trip error that another sequence received in its pixel rollout |
 
 Worse than latent *and* noise means that this picture's own round-trip error does more harm than an equally large, equally persistent one that doesn't belong to it.
-Worse than latent only means any repeated error would do it. H3 says nothing direct about DIAMOND.
+Worse than latent only means that this wasn't shown: any repeated error might do it. The control is strict, so this is no evidence that the pixels don't matter.
+H3 says nothing direct about DIAMOND.
 
 ## 3. Measuring "the player is lost" (H1)
 
@@ -381,12 +382,12 @@ These settle points the plan left open, or close a hole found in testing or in t
 |---|---|---|
 | H2, condition 1 | Decoded real frames must keep 25% of the high-band power **and** correlate at least 0.3 with the real frames in that band, after subtracting the median frame from both | A picture of noise passes the power rule. Without the subtraction, the static ring alone correlates 0.84. With it, on real frames: noise 0.00, an unrelated game 0.03, a mild blur 0.63. A sprite shifted by 0.5 px gives 0.68, by 1 px about 0 |
 | H2, condition 2, "still shows" | DIAMOND's high-band score over the last 50 steps, through `E` and `D`, is significantly below 0 and at least 25% of the raw log10 fade | The plan gave no number |
-| H2, condition 3, "still moves" | Variance of the position inside 50-step windows, predicted over real: median window per half of the rollout, and the lower half must reach 0.5 | One variance over the whole rollout counts a single jump as motion: a model that stood still from step 40 passed on P20. This rule gives 0.00 for that, 0.89 for an unrelated game. Standing still only from about step 400 on still passes |
+| H2, condition 3, "still moves" | Variance of the position inside 50-step windows, predicted over real: median window per half of the rollout, then the median over sequences, and the lower half must reach 0.5 | One variance over the whole rollout counts a single jump as motion: a model that stood still from step 40 passed on P20. This rule gives 0.00 for that, about 1 for an unrelated game. Standing still only from about step 400 on still passes |
 | H2, condition 4 (new) | No seed may have significantly more high-band power than the decoded real frames (over 0.1 log10; whole rollout or last 50 steps) | A model whose pictures dissolve into texture would have "supported" H2 |
 | H2, all conditions | They must hold for each seed's own decoder and rollouts | One bad seed makes H2 "not testable" |
 | H1 and H3, one p-value per set | The larger of the two; 1 if either difference points the wrong way | Otherwise a significant *loss* on one set would loosen Holm's threshold on the other |
-| DIAMOND's mean of 8 runs | It still carries 1/8 of their variance, which favours the JEPA. So the JEPA must beat it with and without that noise, and the weaker result counts | In simulations where DIAMOND knew exactly as much as the JEPA, H1 came out "supported" in 10–97% of cases without this rule, and in 0–11% with it |
-| H3, matched noise | The added errors are another sequence's real round-trip errors, rescaled at every step | Real round-trip errors repeat from step to step (correlation 0.5–0.8). Independent noise averages out, so against it *any* repeated error looked harmful, even without pixels. The control still isn't exact: with extremely persistent errors it was wrong in 3 of 8 toy runs |
+| DIAMOND's mean of 8 runs | It still carries 1/8 of their variance, which favours the JEPA. So the JEPA must beat it with and without that noise, and the weaker result counts. Without it, DIAMOND's calibration factor is fitted again, because noise makes that factor too small | In simulations where DIAMOND knew exactly as much as the JEPA, H1 came out "supported" in 10–97% of cases without this rule. With it: at most about 9%, also when DIAMOND's runs spread 1.8 times too widely (up to 37% if the factor isn't fitted again). The price is that a small real advantage is often missed |
+| H3, matched noise | The added errors are exactly those the next sequence received in its pixel rollout, so over the set both arms get errors of the same size and persistence | Real round-trip errors repeat from step to step (correlation 0.5–0.8). Independent noise averages out, so against it *any* repeated error looked harmful, even without pixels. Measuring the noise arm's *own* round-trip error feeds back: in trained test models that noise grew to 1.3–4.8 times the pixel arm's. In toy runs where the picture doesn't matter, the control now errs in at most 1 of 40. It is strict: a real, picture-specific effect was found in only 2 of 40 |
 | H3, spectral part | Not testable if the latent or noise rollouts gain high-band power | "Pixel is worse" could then come from their texture |
 | Rollouts of a retrained model | Training a run anew deletes its validation rollouts, and stops if the test sets were already scored | The old model's files would have been scored as the new one's |
 | Probe gate | Median distance ≤ 1.5 px and R² ≥ 0.8 on the worse axis | "Error" was not defined |

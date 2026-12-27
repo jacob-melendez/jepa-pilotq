@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import sys
 import time
-from typing import Callable
 
 import numpy as np
 import torch
@@ -31,29 +30,22 @@ LATENT_ARMS = ("jepa_latent", "jepa_pixel", "jepa_oncetrip", "jepa_noise")
 
 # ------------------------------------------------------------------------------------------------ the four feedback paths
 def donor_errors(errors: list[np.ndarray]) -> list[np.ndarray]:
-    """For each sequence, the round-trip errors [T,192] of the next one in the list. They give the noise arm its directions.
-
-    A real round-trip error repeats from step to step (correlation about 0.5-0.8 between neighbours). Independent noise averages out instead, so
-    against it any repeated error looks harmful. Another sequence's errors have the same persistence but fit the wrong picture."""
+    """For each sequence, the round-trip errors [T,192] that the next one in the list received in the pixel arm. The noise arm adds them as
+    they are, so over the set both arms get errors of the same size and persistence; only the picture they belong to differs. Measuring the
+    noise arm's own round-trip error instead feeds back: the noise pushes the latent away from what the decoder can draw, and so grows."""
     if len(errors) < 2:
         raise SystemExit("the noise arm needs at least two sequences")
     return errors[1:] + errors[:1]
 
 
-def matched_noise(z: Tensor, roundtrip: Callable[[Tensor], Tensor], direction: Tensor) -> Tensor:
-    """z plus a disturbance exactly as long as z's own round-trip error, so only its content differs, not its size."""
-    size, length = (roundtrip(z) - z).norm(dim=-1, keepdim=True), direction.norm(dim=-1, keepdim=True)
-    return z + direction * (size / length.clamp_min(1e-12))
-
-
 @torch.no_grad()
-def run_arm(arm: str, model: WorldModel, z_real: Tensor, actions: Tensor, roundtrip=None, directions: Tensor | None = None) -> Tensor:
-    """z_real: latents of the real context frames [B,4,192]; actions [B,T]; roundtrip(z) = E(D(z)) -> latents [B,T,192].
+def run_arm(arm: str, model: WorldModel, z_real: Tensor, actions: Tensor, roundtrip=None, errors: Tensor | None = None) -> Tensor:
+    """z_real: latents of the real context frames [B,4,192]; actions [B,T]; roundtrip(z) = E(D(z)); errors [B,T,192] for jepa_noise -> latents [B,T,192].
 
     The first four are the context the model was given. Later ones are its predictions, before anything is done to them.
     """
     def disturb(z: Tensor, t: int) -> Tensor:
-        return matched_noise(z, roundtrip, directions[:, t]) if arm == "jepa_noise" else roundtrip(z)
+        return z + errors[:, t] if arm == "jepa_noise" else roundtrip(z)
 
     assert arm in LATENT_ARMS, arm
     ctx = z_real if arm == "jepa_latent" else torch.stack([disturb(z_real[:, t], t) for t in range(C.CTX)], 1)
@@ -159,7 +151,9 @@ def run_test_set(name: str, run: str, step: int, n: int, force: bool, stop, dev:
         if arm != "jepa_real":
             noise = None
             if arm == "jepa_noise":              # donors come from the full list, so a resumed job gives the same result
-                donor = dict(zip(z_real, donor_errors([roundtrip_errors(model, dec, z) for z in z_real.values()])))
+                pix = io.load_rollouts(name, "jepa_pixel", label, expect=n)          # complete by now: it comes earlier in the loop
+                seen = [np.concatenate([z_real[r.seed][:C.CTX], r.latents[C.CTX:]]) for r in pix]
+                donor = dict(zip((r.seed for r in pix), donor_errors([roundtrip_errors(model, dec, z) for z in seen])))
                 noise = torch.as_tensor(np.stack([donor[r.seed] for r in todo]), device=dev)
             actions = torch.as_tensor(np.stack([r.actions for r in todo]), device=dev)
             Z = run_arm(arm, model, torch.as_tensor(Z[:, :C.CTX], device=dev), actions, roundtrip, noise).cpu().numpy()

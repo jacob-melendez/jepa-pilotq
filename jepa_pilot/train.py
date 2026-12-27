@@ -149,7 +149,7 @@ def write_csv(path: Path, rows: list[dict]) -> None:
     """Rewrites the whole file: it is small, and this way it can't hold half a line or a row from a forgotten step."""
     if rows:
         with io.atomic(path) as tmp, open(tmp, "w", newline="") as f:
-            w = csv.DictWriter(f, rows[0])
+            w = csv.DictWriter(f, rows[0], lineterminator="\n")
             w.writeheader()
             w.writerows(rows)
 

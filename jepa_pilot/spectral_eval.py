@@ -144,7 +144,7 @@ def measure(S: EvalSet, labels: list[str]) -> dict:
         chance[arm] = chance["ruler"]
     del chance["ruler"]
     pos = [np.stack([r.positions[:, 0] for r in S.load("jepa_latent", l)]).astype(float) for l in labels]
-    out["motion"] = [float(np.median(motion_level(p, S.truth[:, :, 0]))) for p in pos]
+    out["motion"] = [float(np.min(np.median(motion_level(p, S.truth[:, :, 0]), 0))) for p in pos]
     return out
 
 

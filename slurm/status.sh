@@ -10,8 +10,8 @@ q() { timeout 30 "$@" 2>/dev/null; }
 
 # Prints the last row of a CSV as name=value pairs
 last_row() {
-  awk -F, 'NR == 1 { n = split($0, h, ","); next } NF { r = $0 }
-    END { split(r, v, ","); for (i = 1; i <= n; i++) printf "%s=%s ", h[i], v[i]; print "" }' "$1"
+  tr -d '\r' < "$1" | awk -F, 'NR == 1 { n = split($0, h, ","); next } NF { r = $0 }
+    END { split(r, v, ","); for (i = 1; i <= n; i++) printf "%s=%s ", h[i], v[i]; print "" }'
 }
 
 report() {

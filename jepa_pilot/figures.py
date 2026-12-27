@@ -77,7 +77,7 @@ def panel_skill(axes, h1: dict, df: pd.DataFrame) -> None:
             h = h1["sets"][s]["player"][arm]["horizon_step"]
             if h < T:
                 dot(ax, h, C.SKILL_MIN, col)
-            keys.append((f"{name}: " + ("stays above 0.2" if h == T else f"below 0.2 from step {h}"), col))
+            keys.append((f"{name}: " + ("stays above 0.2" if h == T else f"first below 0.2 at step {h}"), col))
         ax.axhline(0, color=INK, lw=0.8, zorder=2)
         dashed(ax, C.SKILL_MIN)
         ax.set_ylim(-0.27, 1.02)
