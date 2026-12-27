@@ -6,13 +6,15 @@
 #SBATCH --output=logs/%x-%j.out
 # What does a GPU node look like, does our environment work there, and can a job requeue itself?
 # Submit from the repository folder. Paste the log back. It needs nothing but the repository; the last check needs setup_farmshare.sh.
+cd "${SLURM_SUBMIT_DIR:-.}" && [ -f slurm/common.sh ] ||
+  { echo "ERROR: ${SLURM_SUBMIT_DIR:-$PWD} is not the repository. cd into it, then: bash slurm/submit.sh probe"; exit 2; }
 echo "restart=${SLURM_RESTART_COUNT:-0} host=$(hostname) $(date)"
 if [ "${SLURM_RESTART_COUNT:-0}" -ge 1 ]; then echo "REQUEUE_WORKS"; exit 0; fi
 
 nvidia-smi
 echo "cpus=$(nproc)"; free -g | head -2; df -h /tmp /scratch "$HOME" 2>/dev/null
-WORK=$(cat .work_path 2>/dev/null || echo "$HOME/jepa")
-touch "$WORK/.gpu_node" && echo "WORK_OK $WORK"
+source slurm/common.sh paths
+touch "$WORK/.gpu_node" && echo "WORK_OK $WORK" || echo "WORK_MISSING $WORK can't be written from this GPU node"
 curl -sS -m 15 -o /dev/null -w 'internet=%{http_code}\n' https://pypi.org/simple/ || echo "internet=none"
 
 if [ -x "$WORK/venv/bin/python" ]; then
@@ -38,7 +40,11 @@ else
   echo "no environment yet: run setup_farmshare.sh, then this job again for the speed test"
 fi
 
-trap 'echo "got USR1"; scontrol requeue "$SLURM_JOB_ID"; echo "requeue rc=$?"' USR1
+ask_requeue() {
+  echo "got USR1"; scontrol requeue "$SLURM_JOB_ID"; local rc=$?; echo "requeue rc=$rc"
+  [ $rc = 0 ] || echo "REQUEUE_REFUSED: add --chain 3 to the data, sweep and final stages"
+}
+trap ask_requeue USR1
 echo "waiting for Slurm's warning signal"
 sleep 600 & wait
 sleep 60   # a requeued job is killed here
