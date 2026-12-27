@@ -19,27 +19,32 @@ together, on the base branch, never inside a workstream.
 ```
 $WORK/data/boxing.h5                                   training and validation episodes
 $WORK/data/baseline.npz                                average-position baseline
-$WORK/runs/<name>/{config.json,log.csv,probes.csv,last.pt,step_XXXXXXX.pt,DONE}
+$WORK/runs/<name>/{config.json,log.csv,probes.csv,last.pt,step_XXXXXXX.pt,DONE,wandb_id,wandb/}
 $WORK/runs/<name>/eval/<step>/{probe.npz,probe_mlp.pt,probes.json,decoder.pt,decoder.json}
 $WORK/rollouts/<set>/<arm>/<run>/s<seed>_t<t0>.npz     one file per sequence
 results/                                               small tables and figures, committed ($JEPA_RESULTS overrides it in tests)
 ```
 
 All writes go through `io.atomic`, so a file that exists is complete. Every stage skips outputs that already exist, unless given `--force`.
+Existence is all that is checked: before training again under an old run name, delete that run's folder and its rollouts. The selection and
+analysis jobs always pass `--force`, so they use what exists now.
 
 ## Dataset (`io.write_dataset`, `io.read_dataset`)
 
 `pixels [N,64,64,3]` uint8 · `action [N,18]` one-hot float32 (integers after `read_dataset`) · `ram [N,128]` · `labels [N,11]` (names in `constants.LABELS`: RAM
-positions in pixels, clock, scores, then tracker positions) · `ep_len` · `ep_offset` · `ep_split` (0 train, 1 validation) · `ep_policy` · `ep_seed`.
+positions in pixels, seconds left on the clock, scores, then tracker positions) · `ep_len` · `ep_offset` · `ep_split` (0 train, 1 validation) · `ep_policy` · `ep_seed`.
 
 ## Baseline (`$WORK/data/baseline.npz`)
 
 From 200 training-side episode starts per policy (seeds 30000+), 500 steps each:
-`starts_pos [policy,200,500,object,xy]` (tracker), `mean_pos [policy,500,object,xy]` (its nan-mean), `mean_frame [policy,64,64,3]` uint8.
+`starts_pos [policy,200,500,object,xy]` (tracker), `mean_pos [policy,500,object,xy]` (its nan-mean), `mean_frame [policy,64,64,3]` uint8,
+`seeds [policy,200]`.
 
 ## Checkpoints (`model.save_checkpoint`, `model.load_model`)
 
-`{model, opt, step, rng, config}`. Evaluation code opens one only with `load_model(path, device)`, which returns an eval-mode `WorldModel` with `.step` and `.config`.
+`{model, opt, step, rng, config}`; `last.pt` also has the trainer's own `log, probes, seconds, data`. **The kept `step_*.pt` files hold the trained
+weights with BatchNorm statistics re-estimated on training windows**, because the running ones lag behind while the model still learns
+(`train.settled_batchnorm`). Score only `step_*.pt`, never `last.pt`. Evaluation code opens one only with `load_model(path, device)`, which returns an eval-mode `WorldModel` with `.step` and `.config`.
 - `encode(uint8 [B,64,64,3]) -> [B,192]`, or `encode_frames(model, numpy)` for many frames. The model normalises pixels itself.
 - `rollout(z_ctx [B,4,192], actions [B,T], feedback=None) -> [B,T,192]`. `feedback(prediction, t)` changes what the model sees next, not what is returned.
 
@@ -65,6 +70,9 @@ Sets: `P20` and `R20` (20 sequences, 500 steps), and `VAL` (64-step pieces of va
 For the four JEPA rollouts, indices 0–3 hold the context latents actually given to the model. `VAL` rollouts hold only `real` and `jepa_latent`, without frames or a decoder.
 JEPA tracker positions are not stored: run `io.track_positions(r.frames)`.
 
+`probes.json`: `effective_rank {participation, entropy}`; per policy `agent` and `random`: `linear`, `mlp` and the RAM cross-checks, each
+`{player, opponent}: {r2 [x,y], rmse [x,y], median_px_err}`, and `game_state_r2`; `gate` (PLAN section 9).
+
 ## Commands
 
 Each one exits 0 only when its outputs are complete. **Exit code 85 means "saved, run me again"** (after SIGUSR1 or SIGTERM). Any other code is a failure.
@@ -80,11 +88,13 @@ Each one exits 0 only when its outputs are complete. **Exit code 85 means "saved
 | `python -m jepa_pilot.probes --run NAME [--step S]` | run, `boxing.h5` | `eval/<step>/probe*.{npz,pt,json}` |
 | `python -m jepa_pilot.decoder --run NAME --step S` | run, `boxing.h5` | `eval/<step>/decoder.*` |
 | `python -m jepa_pilot.rollout --run NAME [--step S] --set VAL` | run, probe | `VAL/real`, `VAL/jepa_latent` |
-| `python -m jepa_pilot.rollout --run NAME --step S --set P20 R20` | run, probe, decoder, `results/selection.json` | the JEPA and ruler arms |
+| `python -m jepa_pilot.rollout --run NAME --step S --set P20 R20` | run, probe, decoder, `baseline.npz`, `*/diamond/*`, `results/selection.json` | the JEPA and ruler arms |
 | `python -m jepa_pilot.tracking_eval select --stage sweep\|final` | `VAL` rollouts | `results/selection_sweep.json`, `results/selection.json` |
 | `python -m jepa_pilot.tracking_eval h1` | rollouts, baseline | `results/h1.json`, `results/tracking_*.csv` (also H3's tracking part) |
 | `python -m jepa_pilot.spectral_eval` | rollouts | `results/h2.json`, `results/spectral_*.csv` (also H3's spectral part) |
 | `python -m jepa_pilot.figures` | `results/`, rollouts | `results/figure.{png,pdf}`, `results/rollout.gif` |
+
+Every command takes `--force`. Tests and partial runs can use smaller sizes: see each command's `--help`.
 
 Without `--step`, probes and rollouts cover every kept checkpoint `step_*.pt`.
 

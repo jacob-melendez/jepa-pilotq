@@ -10,7 +10,7 @@
 #   --chain N    N jobs with the same name, each continuing the one before. Only needed if the probe says REQUEUE_REFUSED
 #   --dry-run    print the sbatch commands and submit nothing
 #
-# Environment: SWEEP_PATCHES="8 4"  SWEEP_WEIGHTS="0.09 3 100"  SWEEP_STEPS=20000  FINAL_SEEDS="0 1 2"  FINAL_STEPS=<configs/base.toml>
+# Environment: SWEEP_PATCHES="8 4"  SWEEP_WEIGHTS="0.09 3 100"  SWEEP_STEPS=<configs/sweep.toml>  FINAL_SEEDS="0 1 2"  FINAL_STEPS=<configs/final.toml>
 #              SELECT_ARGS="..." (extra arguments for the selection in 04b and 06b)
 # shellcheck disable=SC2086  # the lists of patches, weights, seeds and job names are split into words on purpose
 set -euo pipefail
@@ -19,9 +19,9 @@ source slurm/common.sh paths
 
 SWEEP_PATCHES=${SWEEP_PATCHES:-8 4}
 SWEEP_WEIGHTS=${SWEEP_WEIGHTS:-0.09 3 100}
-SWEEP_STEPS=${SWEEP_STEPS:-20000}
+SWEEP_STEPS=${SWEEP_STEPS:-$(sed -n 's/^steps *= *\([0-9]*\).*/\1/p' configs/sweep.toml)}
 FINAL_SEEDS=${FINAL_SEEDS:-0 1 2}
-FINAL_STEPS=${FINAL_STEPS:-$(sed -n 's/^steps *= *\([0-9]*\).*/\1/p' configs/base.toml)}
+FINAL_STEPS=${FINAL_STEPS:-$(sed -n 's/^steps *= *\([0-9]*\).*/\1/p' configs/final.toml)}
 MAX_GPU_QUEUED=32   # FarmShare's limit per user; 4 run at once
 
 usage() { sed -n '2,/^# *SELECT_ARGS/{s/^# \{0,1\}//;p}' slurm/submit.sh; exit "${1:-0}"; }

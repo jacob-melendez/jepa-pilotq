@@ -1,6 +1,7 @@
 # JEPA pilot: implementation plan
 
-**Status:** plan only. The one other file added is `results/p20_actions.npz`, the recovered action sequences. Written December 26, 2026. Compute: Stanford FarmShare (Slurm) only.
+**Status:** approved December 26, 2026, and built. Nothing has been trained yet. Section 12 lists what was fixed or changed while building, before any model was trained.
+Compute: Stanford FarmShare (Slurm) only.
 
 **Question.** Does a world model that predicts in latent space keep track of the Boxing player longer than DIAMOND? When its
 predictions are decoded to pixels, do they still lose the high band first?
@@ -368,3 +369,25 @@ The brief's probe target was R² ≥ 0.8 alone. That can pass with an error near
 | 2 | Add R20, 8 DIAMOND runs and H3, with 25% random-action training data? | Yes. Little extra compute, and P20 alone can hardly separate the models |
 | 3 | Is this work unsponsored? | FarmShare requires it. Confirm if Saberi's lab becomes involved |
 | 4 | Final branch name | The brief says `jepa-pilot`. Since this is now its own repository, I suggest merging to `main` |
+
+## 12. Fixed while building, before any training
+
+These settle points the plan left open, or close a hole found in testing. All were set before a JEPA had been trained, so no result could influence them.
+
+| Topic | Rule | Why |
+|---|---|---|
+| H2, condition 1 | Decoded real frames must keep 25% of the high-band power **and** correlate at least 0.5 with the real frames in that band | An untrained decoder draws noise, which passed the power rule with a correlation of 0. A small decoder trained on real frames reached 0.86 |
+| H2, condition 2, "still shows" | DIAMOND's high-band score over the last 50 steps, through `E` and `D`, is significantly below 0 and at least 25% of the raw log10 fade | The plan gave no number |
+| H2, all conditions | They must hold for each seed's own decoder and rollouts | One bad seed makes H2 "not testable" |
+| H1 and H3, one p-value per set | The larger of the two; 1 if either difference points the wrong way | Otherwise a significant *loss* on one set would loosen Holm's threshold on the other |
+| DIAMOND's mean of 8 runs | It still carries 1/8 of their variance, which favours the JEPA. `h1.json` also has the test with that noise removed, and a win that doesn't survive it is flagged | Nearly the whole gap in a test with made-up data |
+| Probe gate | Median distance ≤ 1.5 px and R² ≥ 0.8 on the worse axis | "Error" was not defined |
+| Effective rank gate | At least 10 of 192 | "Well above 1" was not a number |
+| Sweep choice | Validation skill at each run's last checkpoint; ties go to patch 8, then the smaller weight | |
+| Kept checkpoints | BatchNorm statistics are re-estimated on training windows. The weights are untouched | The running statistics lag during training: half-way through a small run they made the validation loss 2.79 instead of 0.19 |
+| Clock and scores | Decoded from the game's decimal digits before probing | The raw bytes jump, so a linear probe would look worse than it is |
+
+**Two more limits for the note.**
+- Boxing has only 30 start states and is otherwise deterministic, so a new seed doesn't mean unseen frames. Of the P20 frames, 60% at steps 0–3 and 6.7% at steps 4–63 also occur in the
+  training data; none do from step 64. For R20: 26%, 1.1% and none.
+- On P20 the average guess is already good early (about 2 px), so a single DIAMOND rollout has almost no calibrated skill from the start. R20 is the more informative set for H1.

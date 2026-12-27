@@ -31,7 +31,7 @@ import torch
 
 from . import constants as C
 from . import io, paths
-from .linear import fit_linear_probe, probe_scores
+from .linear import effective_rank, fit_linear_probe, probe_scores
 from .model import WorldModel, build_model, save_checkpoint
 
 SAVED = 85                                # exit code: saved, run me again
@@ -116,10 +116,8 @@ def collapse_check(model: WorldModel, d: io.Dataset, px: torch.Tensor, act: torc
     Z = {k: encode(r).cpu().numpy() for k, r in rows.items()}
     out: dict = {}
 
-    # Effective rank of the validation embeddings, from the eigenvalues of their covariance (192 = every direction used equally)
-    ev = np.linalg.eigvalsh(np.cov(np.concatenate([Z[C.VAL, p] for p in (C.AGENT, C.RANDOM)]).astype(np.float64).T)).clip(1e-30)
-    q = ev / ev.sum()
-    out["rank_participation"], out["rank_entropy"] = float(1 / (q ** 2).sum()), float(np.exp(-(q * np.log(q)).sum()))
+    rank = effective_rank(np.concatenate([Z[C.VAL, p] for p in (C.AGENT, C.RANDOM)]))
+    out["rank_participation"], out["rank_entropy"] = rank["participation"], rank["entropy"]
 
     # One-step prediction error at all 4 context lengths, as in the training loss, against "the next latent equals this one"
     err = {}

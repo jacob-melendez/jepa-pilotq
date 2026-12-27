@@ -24,7 +24,7 @@ logged() {   # last value in the `step` column of log.csv
 leg() {
   local before s t0 t1 end rc
   before=$(logged)
-  python -m jepa_pilot.train --config configs/base.toml --run "$1" --set "model.patch=$2" & PID=$!
+  python -m jepa_pilot.train --config configs/final.toml --run "$1" --set "model.patch=$2" & PID=$!
   end=$((SECONDS + 900))
   while FIRST=$(logged); [ "$FIRST" = "$before" ]; do
     kill -0 $PID 2>/dev/null || die "training ended before its first log row (error above)"

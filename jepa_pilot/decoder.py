@@ -28,7 +28,6 @@ SAVE_SECONDS = 600
 MOVING_LEVELS = 20       # a pixel "moves" if a colour channel is more than this (of 255) away from the median training frame
 MOVING_WEIGHT = 20.0     # at the start of training, see train()
 EVAL_FRAMES = 2000       # validation frames per policy, evenly spaced
-MIN_HIGH = 0.25          # PLAN section 4, condition 1
 AGAIN = 85
 
 
@@ -173,12 +172,14 @@ def spaced(rows: np.ndarray, n: int) -> np.ndarray:
 
 
 def compare(real: np.ndarray, dec: np.ndarray, median: np.ndarray) -> dict:
-    """Band power and tracker position of decoded frames against the real ones."""
+    """Band power, band correlation and tracker position of decoded frames against the real ones."""
+    from spectral_forensics.spectra import band_limited_corr_all, to_luma
     pr, pd = band_power(real), band_power(dec)
     pm = band_power(median[None])
     tr, td = io.track_positions(real), io.track_positions(dec)
     out = {"n": len(real), "l1_levels": float(np.abs(real.astype(np.float32) - dec).mean()),
            "power_ratio": {b: float(np.median(pd[b] / pr[b])) for b in pr},
+           "correlation": {b: float(np.nanmedian(v)) for b, v in band_limited_corr_all(to_luma(dec), to_luma(real)).items()},
            # what a decoder that only ever draws the static background would score
            "power_ratio_background_only": {b: float(np.median(pm[b] / pr[b])) for b in pr}}
     for k, name in enumerate(C.OBJECTS):
@@ -205,7 +206,8 @@ def evaluate(model: WorldModel, dec: Decoder, d: io.Dataset) -> dict:
         out[name]["roundtrip_error_rel"] = float(np.sqrt((e ** 2).sum(1).mean() / Z.var(0).sum()))
         # the part of the error that is the same for every frame; the noise arm has no such constant push
         out[name]["roundtrip_bias_share"] = float((e.mean(0) ** 2).sum() / (e ** 2).sum(1).mean())
-        out[name]["keeps_high_band"] = out[name]["power_ratio"]["high"] >= MIN_HIGH
+        power, corr = out[name]["power_ratio"]["high"], out[name]["correlation"]["high"]
+        out[name]["keeps_high_band"] = power >= C.MIN_HIGH_POWER and corr >= C.MIN_HIGH_CORR
     return out
 
 

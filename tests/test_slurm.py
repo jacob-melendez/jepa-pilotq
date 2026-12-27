@@ -229,7 +229,7 @@ def test_stage_commands_follow_the_interfaces(cl):
     for line in calls:
         check_command(line, doc)
     assert calls[:4] == DATA
-    assert "jepa_pilot.train --config configs/base.toml --run sweep_p4_l0.09 --set model.patch=4 train.sigreg_weight=0.09 train.steps=20000" in calls
+    assert "jepa_pilot.train --config configs/sweep.toml --run sweep_p4_l0.09 --set model.patch=4 train.sigreg_weight=0.09 train.steps=20000" in calls
     assert calls[-5:-3] == ["jepa_pilot.decoder --run final_s1 --step 45000", "jepa_pilot.rollout --run final_s1 --step 45000 --set P20 R20"]
     used = {c.split()[0] for c in calls}
     assert used == set(doc)      # no documented stage is forgotten

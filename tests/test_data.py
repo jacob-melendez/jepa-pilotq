@@ -36,8 +36,9 @@ def test_labels_are_in_the_documented_columns():
             slope, offset = C.RAM_TO_PX[f"{obj}_{xy}"]
             np.testing.assert_allclose(lab[f"{obj}_{xy}"], slope * ram[:, C.RAM[f"{obj}_{xy}"]] + offset, rtol=1e-5)
             np.testing.assert_array_equal(lab[f"trk_{obj}_{xy}"], trk[:, i, j])
-    for n in ("clock", "player_score", "opponent_score"):
-        np.testing.assert_array_equal(lab[n], ram[:, C.RAM[n]])
+    ram[0, [16, 17, 18, 19]] = 0x1B, 0x59, 0x91, 0x07            # 1:59 left, 91 to 7; the low half of byte 16 is something else
+    first = dict(zip(C.LABELS, data.make_labels(ram, trk)[0]))
+    assert (first["clock"], first["player_score"], first["opponent_score"]) == (119, 91, 7)
 
 
 def test_random_policy_is_held_and_starts_afresh():

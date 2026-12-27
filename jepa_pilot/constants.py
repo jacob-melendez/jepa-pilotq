@@ -10,6 +10,10 @@ SCORE = (CTX, 64)    # primary H1 window: steps 4..63 (half-open)
 WINDOW = 10          # calibration and skill windows, in steps
 SKILL_MIN = 0.2      # horizon = first step where windowed skill drops below this
 
+# H2's condition 1: decoded real frames must keep this share of the high-band power, and that power must match the real picture. Without the
+# second part, a decoder that draws noise passes.
+MIN_HIGH_POWER, MIN_HIGH_CORR = 0.25, 0.5
+
 # Object order in every `positions` array [T, object, xy]
 OBJECTS = ("player", "opponent")
 P1_OBJECTS = ("white_boxer", "black_boxer")   # the names Project 1's tracker uses
@@ -33,13 +37,15 @@ RQ3_SEEDS = range(2000, 2005)        # used by Project 1, so off limits too
 SET_POLICY = {"P20": AGENT, "R20": RANDOM}
 N_DIAMOND_RUNS = 8
 
-# RAM bytes (AtariARI) and their linear map to 64x64 pixel coordinates, fitted on Project 1's tracker
+# RAM bytes (AtariARI) and their linear map to 64x64 pixel coordinates, fitted on Project 1's tracker on P20. player_x is about 3 px too
+# far right when the player stands right of the opponent, which P20 never shows but random play does. So RAM is only a rough cross-check.
 RAM = {"player_x": 32, "player_y": 34, "opponent_x": 33, "opponent_y": 35,
        "clock": 17, "player_score": 18, "opponent_score": 19}
 RAM_TO_PX = {"player_x": (0.429, 3.318), "player_y": (0.299, 18.515),
              "opponent_x": (0.401, 3.294), "opponent_y": (0.306, 17.873)}
+RAM_MINUTE = 16      # its high half is the minute digit of the clock
 
-# Columns of `labels`. The first four are RAM in pixels, then raw RAM, then Project 1's tracker (NaN when it finds nothing).
+# Columns of `labels`: RAM positions in pixels, seconds left, points, then Project 1's tracker (NaN when it finds nothing).
 LABELS = ("player_x", "player_y", "opponent_x", "opponent_y", "clock", "player_score", "opponent_score",
           "trk_player_x", "trk_player_y", "trk_opponent_x", "trk_opponent_y")
 

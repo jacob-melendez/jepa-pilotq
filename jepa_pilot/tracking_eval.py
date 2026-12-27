@@ -420,19 +420,16 @@ def val_scores(label: str) -> dict:
 
 
 def probe_gates(name: str, step: int) -> dict:
-    """PLAN section 9's gates from probes.json: effective rank, and the player probe on real agent episodes (worse of x and y). They are
-    reported, not used to choose. The file's layout isn't part of the contract, so an unexpected one is reported instead of guessed at."""
+    """PLAN section 9's gates from probes.json: effective rank, and the linear probe of the player on real agent episodes (R2 of the
+    worse axis, median distance). They are reported, not used to choose."""
     f = paths.eval_dir(name, step) / "probes.json"
     if not f.exists():
         return {"gates": None, "gates_note": "probes.json missing"}
     d = io.read_json(f)
-    try:
-        rank, p = float(d["effective_rank"]), d["linear"]["agent"]["player"]
-        r2, px = float(np.min(p["r2"])), float(np.max(p["rmse"]))
-    except (KeyError, TypeError, ValueError) as e:
-        return {"gates": None, "gates_note": f"probes.json has an unexpected layout ({type(e).__name__} {e})", "probes": d}
+    rank, p = d["effective_rank"]["entropy"], d["agent"]["linear"]["player"]
+    r2, px = min(p["r2"]), p["median_px_err"]
     ok = {"rank": rank >= GATES["rank"], "r2": r2 >= GATES["r2"], "px": px <= GATES["px"]}
-    return {"gates": {"effective_rank": rank, "player_r2": r2, "player_rmse_px": px, "ok": ok},
+    return {"gates": {"effective_rank": rank, "player_r2": r2, "player_median_px_err": px, "ok": ok},
             "gates_note": f"rank {rank:.0f} {'ok' if ok['rank'] else 'LOW'}, player R2 {r2:.2f} {'ok' if ok['r2'] else 'LOW'}, "
                           f"error {px:.2f} px {'ok' if ok['px'] else 'HIGH'}"}
 

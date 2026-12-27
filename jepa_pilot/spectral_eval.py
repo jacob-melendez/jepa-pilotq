@@ -26,7 +26,6 @@ HIGH = NAMES.index("high")
 THETA, ROLL, OFFSETS = 0.5, 21, (1, 7)           # Project 1's chance calibration: threshold, smoothing, episode pairs
 P1_DEPARTURES = {"low": 19.5, "mid": 12.5, "high": 10.5}       # what it gives on DIAMOND's original rollouts
 LATE = 50                                        # "late in the rollout" = the last 50 steps
-MIN_KEEP = 0.25                                  # condition 1: share of high-band power that decoded real frames keep
 MIN_FADE = 0.25                                  # condition 2: share of DIAMOND's raw late fade (in log10) that must survive E and D
 MIN_MOTION = 0.5                                 # condition 3: predicted / true position variance over time
 FALL = -0.1                                      # a band "falls" if it is significantly below 0 and loses over 20% of its power
@@ -151,7 +150,10 @@ def conditions(M: dict, labels: list[str]) -> dict:
         fade.append({"late_high_log10": np.median(late), "share_of_raw_fade": share, "p_below_0": t["p"],
                      "ok": bool(t["direction"] == "worse" and t["p"] <= ALPHA and share >= MIN_FADE)})
     raw_ok = raw_test["direction"] == "worse" and raw_test["p"] <= ALPHA
-    c = {"decoder_keeps_high_band": {"value": dict(zip(labels, M["keep"])), "minimum": MIN_KEEP, "ok": min(M["keep"]) >= MIN_KEEP},
+    corr = [x[HIGH] for x in M["decoded_corr"]]
+    c = {"decoder_keeps_high_band": {"value": dict(zip(labels, M["keep"])), "minimum": C.MIN_HIGH_POWER,
+                                     "correlation": dict(zip(labels, corr)), "minimum_correlation": C.MIN_HIGH_CORR,
+                                     "ok": bool(np.min(M["keep"]) >= C.MIN_HIGH_POWER and np.min(corr) >= C.MIN_HIGH_CORR)},
          "diamond_fade_visible": {"raw_late_high_log10": np.median(raw_late), "raw_fade_significant": raw_ok, "minimum_share": MIN_FADE,
                                   "value": dict(zip(labels, fade)), "ok": raw_ok and all(f["ok"] for f in fade)},
          "predicted_player_moves": {"value": dict(zip(labels, M["motion"])), "minimum": MIN_MOTION, "ok": min(M["motion"]) >= MIN_MOTION}}
@@ -289,8 +291,10 @@ def print_h2(o: dict) -> None:
         print("  " + say(r["jepa_vs_diamond_same_ruler"], "JEPA's high-band score", "DIAMOND's", " log10"))
         keep, moves = (min(c[k]["value"].values()) for k in ("decoder_keeps_high_band", "predicted_player_moves"))
         fade = min(f["share_of_raw_fade"] for f in c["diamond_fade_visible"]["value"].values())
-        print(f"  worst seed: the decoder keeps {100 * keep:.0f}% of the high band (needs {100 * MIN_KEEP:.0f}%); {100 * fade:.0f}% of DIAMOND's fade "
-              f"shows through it (needs {100 * MIN_FADE:.0f}%); predicted position variance is {moves:.2f} of the real one (needs {MIN_MOTION})")
+        corr = min(c["decoder_keeps_high_band"]["correlation"].values())
+        print(f"  worst seed: the decoder keeps {100 * keep:.0f}% of the high band (needs {100 * C.MIN_HIGH_POWER:.0f}%), correlation {corr:.2f} (needs "
+              f"{C.MIN_HIGH_CORR}); {100 * fade:.0f}% of DIAMOND's fade shows through it (needs {100 * MIN_FADE:.0f}%); "
+              f"predicted position variance is {moves:.2f} of the real one (needs {MIN_MOTION})")
         for a, x in r["power_table"].items():
             m = x["median_log10"]
             print(f"  {a:20s} low {m['low']:+.2f}  mid {m['mid']:+.2f}  high {m['high']:+.2f}   {x['conclusion']}")

@@ -197,7 +197,7 @@ work/venv/bin/python -m pytest
 
 ```
 jepa_pilot/          the code; vendor/lewm/ is LeWM's model, unchanged
-configs/             base.toml (real settings), tiny.toml (tests)
+configs/             base.toml (shared settings), sweep.toml, final.toml, tiny.toml (tests)
 slurm/               submit.sh, status.sh and one script per job
 docs/PLAN.md         questions, statistics, schedule, limits
 docs/interfaces.md   file formats and commands

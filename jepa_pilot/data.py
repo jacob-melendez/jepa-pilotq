@@ -141,11 +141,11 @@ def play(seed: int, choose: Callable, T: int | None = None) -> Episode:
 
 def make_labels(ram: np.ndarray, tracked: np.ndarray) -> np.ndarray:
     """RAM [T,128] and tracker positions [T,object,xy] -> [T, len(LABELS)]."""
-    cols = []
-    for name in C.LABELS[:-4]:
-        byte = ram[:, C.RAM[name]].astype(np.float32)
-        slope, offset = C.RAM_TO_PX.get(name, (1.0, 0.0))
-        cols.append(slope * byte + offset)
+    decimal = lambda byte: 10 * (byte >> 4) + (byte & 15)     # the game stores these as two decimal digits, so 0x59 means 59
+    col = lambda name: ram[:, C.RAM[name]].astype(np.float32)
+    cols = [slope * col(n) + offset for n, (slope, offset) in C.RAM_TO_PX.items()]
+    cols += [60.0 * (ram[:, C.RAM_MINUTE] >> 4) + decimal(ram[:, C.RAM["clock"]])]
+    cols += [decimal(ram[:, C.RAM[n]]) for n in ("player_score", "opponent_score")]
     return np.concatenate([np.stack(cols, 1), tracked.reshape(-1, 4)], 1).astype(np.float32)   # (object, xy) is the order of LABELS
 
 

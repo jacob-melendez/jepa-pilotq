@@ -18,7 +18,7 @@ from torch import nn
 from . import constants as C
 from . import io, paths
 from .decoder import AGAIN, catch_signals, device
-from .linear import LinearProbe, fit_linear_probe, probe_scores
+from .linear import LinearProbe, effective_rank, fit_linear_probe, probe_scores
 from .model import encode_frames, load_model
 
 RAM_COLUMNS = C.label_columns("player_x", "player_y", "opponent_x", "opponent_y")
@@ -134,16 +134,18 @@ def run_one(run: str, step: int, d: io.Dataset, dev: str) -> dict:
     with io.atomic(out / "probe_mlp.pt") as tmp:
         torch.save(mlp.state_dict(), tmp)
 
-    res = {"run": run, "step": step, "n_train": len(tr)}
+    res, Z_val = {"run": run, "step": step, "n_train": len(tr)}, []
     for p, name in enumerate(C.POLICIES):
         va = d.frames(C.VAL, p)
         Zv, yv = encode_frames(model, d.pixels[va]), d.labels[va]
+        Z_val.append(Zv)
         trk, ram = yv[:, C.TRK_COLUMNS], yv[:, RAM_COLUMNS]
         res[name] = {"linear": position_scores(trk, linear(Zv)), "mlp": position_scores(trk, mlp.predict(Zv)),
                      # cross-checks: the same linear probe scored against RAM, a probe fitted on RAM, and how far RAM and tracker disagree
                      "linear_vs_ram": position_scores(ram, linear(Zv)), "mlp_vs_ram": position_scores(ram, mlp.predict(Zv)),
                      "ram_fit_vs_ram": position_scores(ram, from_ram(Zv)), "ram_vs_tracker": position_scores(trk, ram),
                      "game_state_r2": {n: probe_scores(yv[:, C.label_columns(n)], q(Zv))["r2"][0] for n, q in state.items()}}
+    res["effective_rank"] = effective_rank(np.concatenate(Z_val))
     res["gate"] = {k: gate(res["agent"][k]) for k in ("linear", "mlp")}
     io.write_json(out / "probes.json", res)      # last, so this file means all three are there
     return res

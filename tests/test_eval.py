@@ -397,14 +397,13 @@ def test_sweep_selection(workdir, capsys):
     q = {(f"sweep_p{p}_l{w}", s): 0.2 for p in (4, 8) for w in ("0.09", "3", "100") for s in (50, 100)}
     q["sweep_p4_l3", 100], q["sweep_p8_l100", 50] = 0.8, 0.95       # the second is better, but not at its last kept step
     make_val(q)
-    probe = lambda r2: {"effective_rank": 50, "linear": {"agent": {"player": {"r2": [0.9, r2], "rmse": [1.0, 1.2]}}}}
+    probe = lambda r2: {"effective_rank": {"entropy": 50.0}, "agent": {"linear": {"player": {"r2": [0.9, r2], "median_px_err": 1.2}}}}
     io.write_json(paths.eval_dir("sweep_p4_l3", 100) / "probes.json", probe(0.7))
-    io.write_json(paths.eval_dir("sweep_p8_l3", 100) / "probes.json", {"something": "else"})
     assert te.main(["select", "--stage", "sweep"]) == 0
     s = io.read_json(paths.results() / "selection_sweep.json")
     assert (s["patch"], s["sigreg_weight"], s["run"]) == (4, 3.0, "sweep_p4_l3") and len(s["table"]) == 12 and not s["ties"]
     text = capsys.readouterr().out
-    assert s["margin_to_second"] > 0 and not s["missing"] and "probes.json missing" in text and "unexpected layout" in text
+    assert s["margin_to_second"] > 0 and not s["missing"] and "probes.json missing" in text
     gate = next(r["gates"]["ok"] for r in s["table"] if r["run"] == "sweep_p4_l3" and r["step"] == 100)
     assert gate == {"rank": True, "r2": False, "px": True}          # reported, but the choice is by validation skill alone
     assert next(r for r in s["table"] if r["run"] == "sweep_p4_l3" and r["step"] == 100)["beats_average_4_13"]

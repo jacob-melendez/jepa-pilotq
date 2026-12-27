@@ -12,6 +12,6 @@ cd "${SLURM_SUBMIT_DIR:-.}" && [ -f slurm/common.sh ] ||
   { echo "ERROR: ${SLURM_SUBMIT_DIR:-$PWD} is not the repository. cd into it, then: bash slurm/submit.sh <stage>"; exit 2; }
 source slurm/common.sh 8 gpu
 [ $# = 5 ] || die "usage: 05_train.sbatch <run> <seed> <patch> <weight> <steps>"
-run_resumable python -m jepa_pilot.train --config configs/base.toml --run "$1" \
+run_resumable python -m jepa_pilot.train --config configs/final.toml --run "$1" \
   --set "train.seed=$2" "model.patch=$3" "train.sigreg_weight=$4" "train.steps=$5"
 [ -f "$WORK/runs/$1/DONE" ] || die "training of $1 ended without a DONE file"
