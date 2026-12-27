@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -191,6 +192,26 @@ def test_force_redoes_a_finished_run_only(run):
     assert run("a") == 0 and run("a", opts=["--force", "--stop-after-minutes", "0"]) == 85
 
 
+@pytest.mark.parametrize("how", ["--force", "folder deleted"])
+def test_a_new_model_never_keeps_the_old_ones_rollouts(run, how):
+    """Rollouts are skipped if they exist, so those of an earlier model with the same name would be scored as the new one's."""
+    def put(*where):
+        f = paths.rollout_file(*where, 1000)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.touch()
+        return f
+    again = lambda: run("a", "train.sigreg_weight=30", opts=["--force"]) if how == "--force" else (shutil.rmtree(paths.run_dir("a")), run("a"))[1]
+    assert run("a") == 0
+    old, others = put("VAL", "jepa_latent", "a@0000020"), [put("VAL", "real", "real"), put("VAL", "jepa_latent", "ab@0000020")]
+    assert run("a") == 0 and old.exists()        # nothing is trained, nothing is deleted
+    assert again() == 0 and not old.exists() and all(f.exists() for f in others)
+    test = put("P20", "diamond_ruler", "a@0000020+r0")
+    before = final_state("a")[1]["config"]
+    with pytest.raises(SystemExit, match="already scored"):
+        run("a", opts=["--force"])
+    assert test.exists() and final_state("a")[1]["config"] == before       # refused before anything was deleted
+
+
 def test_other_config_is_refused(run):
     assert run("a") == 0
     with pytest.raises(SystemExit, match=r"train.lr: the run has 0.001, this command asks for 0.002"):
@@ -329,6 +350,20 @@ def test_first_losses_match_lewm():
     pred = (m.jepa.predict(emb[:, :4], act_emb[:, :4]) - emb[:, 1:]).pow(2).mean()
     torch.testing.assert_close(ours["pred"], pred, rtol=1e-5, atol=0)
     torch.testing.assert_close(ours["sigreg"], m.sigreg(emb.transpose(0, 1)), rtol=1e-5, atol=0)
+
+
+def test_the_loss_uses_the_action_that_made_each_frame():
+    torch.manual_seed(0)
+    m = build_model(io.load_config(TINY)).eval()
+    for b in m.jepa.predictor.transformer.layers:       # AdaLN starts at zero, which hides the actions
+        torch.nn.init.normal_(b.adaLN_modulation[-1].weight, std=0.5)
+    x, a = torch.randint(0, 256, (4, 5, 64, 64, 3), dtype=torch.uint8), torch.randint(0, C.N_ACTIONS, (4, 5))
+    base, changed = m.losses(x, a)["pred"], []
+    for t in range(5):
+        b = a.clone()
+        b[:, t] = (b[:, t] + 5) % C.N_ACTIONS
+        changed.append(m.losses(x, b)["pred"].item() != base.item())
+    assert changed == [True] * 4 + [False]              # actions[4] comes after the last frame
 
 
 @pytest.mark.slow

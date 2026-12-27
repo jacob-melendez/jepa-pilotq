@@ -5,6 +5,7 @@
 #SBATCH --requeue --signal=B:USR1@600 --open-mode=append
 #SBATCH --output=logs/%x-%j.out
 # Does training work on this GPU with the real settings, does it survive a forced stop, and how long will 04 and 05 take?
+# Then probes, validation rollouts and the decoder run once on a short training, so that a GPU problem in them shows up now.
 # Arguments: <steps of a sweep run> <steps of a final run>
 # Slurm runs a copy of this file from its own folder, so the repository is found through the folder sbatch was called from.
 cd "${SLURM_SUBMIT_DIR:-.}" && [ -f slurm/common.sh ] ||
@@ -60,4 +61,12 @@ for patch in 8 4; do
     printf "SMOKE patch=%d projected training: 04 sweep %.2f h per run (%d steps), 05 final %.2f h per seed (%d steps), %.1f h for 3 seeds\n",
            p, s / v / 3600, s, f / v / 3600, f, 3 * f / v / 3600 }'
 done
-echo "SMOKE_OK  Probes, decoder and rollouts come on top of these times."
+
+timed() { local t=$SECONDS; say "RUN $*"; "$@" || die "failed: $*"; echo "SMOKE $((SECONDS - t)) s: ${*:3:3}"; }
+run=smoke_eval
+rm -rf "${WORK:?}/runs/$run"
+timed python -m jepa_pilot.train --config configs/final.toml --run $run --set model.patch=4 train.steps=200 "log.keep=[1.0]" log.probe_every=200
+timed python -m jepa_pilot.probes --run $run
+timed python -m jepa_pilot.rollout --run $run --set VAL
+timed python -m jepa_pilot.decoder --run $run --step 200 --train-steps 200
+echo "SMOKE_OK  Probes, decoder and rollouts come on top of the projected times."

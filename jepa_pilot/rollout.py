@@ -19,7 +19,7 @@ from torch import Tensor
 
 from . import constants as C
 from . import io, paths
-from .decoder import AGAIN, Decoder, catch_signals, device
+from .decoder import AGAIN, Decoder, catch_signals, device, roundtrip_errors
 from .io import Rollout
 from .linear import LinearProbe
 from .model import WorldModel, encode_frames, load_model
@@ -30,18 +30,20 @@ LATENT_ARMS = ("jepa_latent", "jepa_pixel", "jepa_oncetrip", "jepa_noise")
 
 
 # ------------------------------------------------------------------------------------------------ the four feedback paths
-def noise_directions(seeds: list[int], T: int, cov: np.ndarray) -> np.ndarray:
-    """Gaussian [sequence, T, 192] with covariance `cov`. The random numbers depend only on the sequence's seed."""
-    lam, V = np.linalg.eigh(cov)
-    root = V * np.sqrt(np.clip(lam, 0, None))
-    arm = C.ARMS.index("jepa_noise")
-    return np.stack([np.random.default_rng([s, arm]).standard_normal((T, C.EMBED)) @ root.T for s in seeds]).astype(np.float32)
+def donor_errors(errors: list[np.ndarray]) -> list[np.ndarray]:
+    """For each sequence, the round-trip errors [T,192] of the next one in the list. They give the noise arm its directions.
+
+    A real round-trip error repeats from step to step (correlation about 0.5-0.8 between neighbours). Independent noise averages out instead, so
+    against it any repeated error looks harmful. Another sequence's errors have the same persistence but fit the wrong picture."""
+    if len(errors) < 2:
+        raise SystemExit("the noise arm needs at least two sequences")
+    return errors[1:] + errors[:1]
 
 
 def matched_noise(z: Tensor, roundtrip: Callable[[Tensor], Tensor], direction: Tensor) -> Tensor:
-    """z plus noise exactly as long as z's own round-trip error, so only the content of the disturbance differs, not its size."""
+    """z plus a disturbance exactly as long as z's own round-trip error, so only its content differs, not its size."""
     size, length = (roundtrip(z) - z).norm(dim=-1, keepdim=True), direction.norm(dim=-1, keepdim=True)
-    return z + direction * torch.where(size > 0, size / length, 0.0)
+    return z + direction * (size / length.clamp_min(1e-12))
 
 
 @torch.no_grad()
@@ -155,7 +157,10 @@ def run_test_set(name: str, run: str, step: int, n: int, force: bool, stop, dev:
         began = time.time()
         Z = np.stack([z_real[r.seed] for r in todo])
         if arm != "jepa_real":
-            noise = torch.as_tensor(noise_directions([r.seed for r in todo], T, dec.roundtrip_cov.cpu().numpy()), device=dev) if arm == "jepa_noise" else None
+            noise = None
+            if arm == "jepa_noise":              # donors come from the full list, so a resumed job gives the same result
+                donor = dict(zip(z_real, donor_errors([roundtrip_errors(model, dec, z) for z in z_real.values()])))
+                noise = torch.as_tensor(np.stack([donor[r.seed] for r in todo]), device=dev)
             actions = torch.as_tensor(np.stack([r.actions for r in todo]), device=dev)
             Z = run_arm(arm, model, torch.as_tensor(Z[:, :C.CTX], device=dev), actions, roundtrip, noise).cpu().numpy()
         if not np.isfinite(Z).all():

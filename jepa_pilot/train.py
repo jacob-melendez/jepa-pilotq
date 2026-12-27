@@ -199,7 +199,8 @@ def refuse_if_different(have: dict, want: dict, where: Path) -> None:
     diff = [f"  {s}.{k}: the run has {get(have, s, k)}, this command asks for {get(want, s, k)}"
             for s, k in keys if get(have, s, k) != get(want, s, k)]
     if diff:
-        sys.exit("\n".join([f"{where} belongs to a run with another config. Use another --run name, or delete the folder.", *diff]))
+        sys.exit("\n".join([f"{where} belongs to a run with another config. Use another --run name. To train it anew, "
+                            "delete the folder; its validation rollouts are then deleted too.", *diff]))
 
 
 # ------------------------------------------------------------------------------------------------ the run
@@ -222,7 +223,10 @@ def main(argv: list[str] | None = None) -> int:
     check_config(cfg)
     run, tc, lc = paths.run_dir(args.run), cfg["train"], cfg["log"]
     done, last = run / "DONE", paths.checkpoint(args.run)
-    if args.force and done.exists():
+    again = args.force and done.exists()
+    if again or not (last.exists() or done.exists()):   # starting from nothing
+        io.drop_rollouts(args.run)
+    if again:
         shutil.rmtree(run)
     if (run / "config.json").exists():
         refuse_if_different(io.read_json(run / "config.json"), cfg, run)

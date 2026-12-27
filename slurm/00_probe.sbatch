@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=jepa-00-probe
 #SBATCH --partition=gpu --qos=gpu --gres=gpu:1
-#SBATCH --cpus-per-task=8 --mem=48G --time=00:06:00
+#SBATCH --cpus-per-task=8 --mem=48G --time=00:12:00
 #SBATCH --requeue --signal=B:USR1@120 --open-mode=append
 #SBATCH --output=logs/%x-%j.out
 # What does a GPU node look like, does our environment work there, and can a job requeue itself?
@@ -10,6 +10,12 @@ cd "${SLURM_SUBMIT_DIR:-.}" && [ -f slurm/common.sh ] ||
   { echo "ERROR: ${SLURM_SUBMIT_DIR:-$PWD} is not the repository. cd into it, then: bash slurm/submit.sh probe"; exit 2; }
 echo "restart=${SLURM_RESTART_COUNT:-0} host=$(hostname) $(date)"
 if [ "${SLURM_RESTART_COUNT:-0}" -ge 1 ]; then echo "REQUEUE_WORKS"; exit 0; fi
+
+ask_requeue() {
+  echo "got USR1"; scontrol requeue "$SLURM_JOB_ID"; local rc=$?; echo "requeue rc=$rc"
+  [ $rc = 0 ] || echo "REQUEUE_REFUSED: add --chain 3 to the data, sweep and final stages"
+}
+trap ask_requeue USR1   # before anything slow: bash runs it as soon as the command in front of it ends
 
 nvidia-smi
 echo "cpus=$(nproc)"; free -g | head -2; df -h /tmp /scratch "$HOME" 2>/dev/null
@@ -36,15 +42,12 @@ for patch in (8, 4):
     torch.cuda.synchronize()
     print(f"SPEED patch={patch} steps_per_s={20 / (time.time() - t):.2f} peak_GB={torch.cuda.max_memory_allocated() / 1e9:.1f}", flush=True)
 PY
+elif [ -L "$WORK/venv/bin/python" ]; then
+  echo "WORK_MISSING the environment's Python, $(readlink -m "$WORK/venv/bin/python"), doesn't exist on this node"
 else
   echo "no environment yet: run setup_farmshare.sh, then this job again for the speed test"
 fi
 
-ask_requeue() {
-  echo "got USR1"; scontrol requeue "$SLURM_JOB_ID"; local rc=$?; echo "requeue rc=$rc"
-  [ $rc = 0 ] || echo "REQUEUE_REFUSED: add --chain 3 to the data, sweep and final stages"
-}
-trap ask_requeue USR1
 echo "waiting for Slurm's warning signal"
-sleep 600 & wait
+sleep 900 & wait
 sleep 60   # a requeued job is killed here

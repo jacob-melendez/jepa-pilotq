@@ -26,8 +26,9 @@ results/                                               small tables and figures,
 ```
 
 All writes go through `io.atomic`, so a file that exists is complete. Every stage skips outputs that already exist, unless given `--force`.
-Existence is all that is checked: before training again under an old run name, delete that run's folder and its rollouts. The selection and
-analysis jobs always pass `--force`, so they use what exists now.
+Existence is all that is checked, so a new model, probe or decoder first removes what the old one left behind (`io.drop_rollouts`): VAL rollouts are
+deleted, and if the test sets were already scored, the command stops until those folders are deleted by hand. The selection and analysis jobs always pass
+`--force`, so they use what exists now.
 
 ## Dataset (`io.write_dataset`, `io.read_dataset`)
 
@@ -62,7 +63,7 @@ Sets: `P20` and `R20` (20 sequences, 500 steps), and `VAL` (64-step pieces of va
 | `jepa_latent` | `<name>@<step>` | `D(z_t)` | linear probe on `z_t` |
 | `jepa_pixel` | same | same | same; the context and every prediction are decoded and re-encoded before the model sees them |
 | `jepa_oncetrip` | same | same | same; only the context is decoded and re-encoded |
-| `jepa_noise` | same | same | same as `jepa_pixel`, but the model sees `z + noise`, with noise of the same norm as that step's round-trip error `E(D(z)) − z` |
+| `jepa_noise` | same | same | same as `jepa_pixel`, but the model sees `z + e`, where `e` is the next sequence's real round-trip error at that step, scaled to the length of `E(D(z)) − z` |
 | `diamond_ruler` | `<name>@<step>+<diamond run>` | `D(E(gen_t))` | tracker |
 | `ruler_frozen` | `<name>@<step>` | `D(E(x_3))` at every step | tracker |
 | `ruler_average` | `<name>@<step>` | `D(E(mean_frame))` at every step | tracker |
@@ -72,6 +73,9 @@ JEPA tracker positions are not stored: run `io.track_positions(r.frames)`.
 
 `probes.json`: `effective_rank {participation, entropy}`; per policy `agent` and `random`: `linear`, `mlp` and the RAM cross-checks, each
 `{player, opponent}: {r2 [x,y], rmse [x,y], median_px_err}`, and `game_state_r2`; `gate` (PLAN section 9).
+
+`decoder.json`: per policy `power_ratio`, `correlation` (after subtracting the median training frame; null if nothing is left), tracker errors, and the
+round-trip error's size and constant part.
 
 ## Commands
 
@@ -86,10 +90,10 @@ Each one exits 0 only when its outputs are complete. **Exit code 85 means "saved
 | `python -m jepa_pilot.diamond --set P20 R20 --workers N` | `*/real` | `*/diamond/r0…r7` |
 | `python -m jepa_pilot.train --config F --run NAME [--set sec.key=val …]` | `boxing.h5` | the run folder; `DONE` at the end |
 | `python -m jepa_pilot.probes --run NAME [--step S]` | run, `boxing.h5` | `eval/<step>/probe*.{npz,pt,json}` |
-| `python -m jepa_pilot.decoder --run NAME --step S` | run, `boxing.h5` | `eval/<step>/decoder.*` |
+| `python -m jepa_pilot.decoder --run NAME --step S [--train-steps N]` | run, `boxing.h5` | `eval/<step>/decoder.*` |
 | `python -m jepa_pilot.rollout --run NAME [--step S] --set VAL` | run, probe | `VAL/real`, `VAL/jepa_latent` |
 | `python -m jepa_pilot.rollout --run NAME --step S --set P20 R20` | run, probe, decoder, `baseline.npz`, `*/diamond/*`, `results/selection.json` | the JEPA and ruler arms |
-| `python -m jepa_pilot.tracking_eval select --stage sweep\|final` | `VAL` rollouts | `results/selection_sweep.json`, `results/selection.json` |
+| `python -m jepa_pilot.tracking_eval select --stage sweep\|final [--allow-missing] [--runs NAME …]` | `VAL` rollouts | `results/selection_sweep.json`, `results/selection.json` |
 | `python -m jepa_pilot.tracking_eval h1` | rollouts, baseline | `results/h1.json`, `results/tracking_*.csv` (also H3's tracking part) |
 | `python -m jepa_pilot.spectral_eval` | rollouts | `results/h2.json`, `results/spectral_*.csv` (also H3's spectral part) |
 | `python -m jepa_pilot.figures` | `results/`, rollouts | `results/figure.{png,pdf}`, `results/rollout.gif` |
@@ -100,7 +104,8 @@ Without `--step`, probes and rollouts cover every kept checkpoint `step_*.pt`.
 
 **Run names.** Sweep: `sweep_p<patch>_l<weight>` with weights written `0.09`, `3`, `100`. Final: `final_s0`, `final_s1`, `final_s2`.
 
-**Selection files.** `selection_sweep.json`: `{"patch": 8, "sigreg_weight": 3.0, "table": [...]}`. `selection.json`: `{"step": 60000, "runs": ["final_s0", …], "table": [...]}`; one step
+**Selection files.** `selection_sweep.json`: `{"patch": 8, "sigreg_weight": 3.0, "table": [...]}`. Both also have `score`, `missing`, `problems` and, if
+nothing beats the average guess, `warning`. `selection.json`: `{"step": 60000, "runs": ["final_s0", …], "table": [...]}`; one step
 for all seeds. P20 and R20 JEPA rollouts refuse to run without `selection.json`, so the test sets are scored only after the choice.
 
 ## Tests

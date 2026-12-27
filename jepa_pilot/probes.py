@@ -160,14 +160,14 @@ def main(argv=None) -> int:
     stop, dev, d = catch_signals(), device(), None
     for step in [a.step] if a.step is not None else kept_steps(a.run):
         files = [paths.eval_dir(a.run, step) / f for f in ("probes.json", "probe.npz", "probe_mlp.pt")]
-        if a.force:
-            for f in files:
-                f.unlink(missing_ok=True)
-        if all(f.exists() for f in files):
+        if not a.force and all(f.exists() for f in files):
             print(f"{a.run} step {step}: probes exist, skipped", flush=True)
             continue
         if stop():
             return AGAIN
+        io.drop_rollouts(a.run, step)            # their positions came from the old probe
+        for f in files:
+            f.unlink(missing_ok=True)
         d = d or io.read_dataset()
         res = run_one(a.run, step, d, dev)
         for p in C.POLICIES:

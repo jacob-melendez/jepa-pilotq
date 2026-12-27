@@ -67,7 +67,7 @@ from pathlib import Path
 def verdicts(o, at=""):   # any key that sounds like a conclusion, at any depth
     for k, v in (o.items() if isinstance(o, dict) else enumerate(o) if isinstance(o, list) else ()):
         if isinstance(k, str) and any(w in k.lower() for w in ("verdict", "conclusion", "supported", "testable")):
-            yield f"{at}{k}={json.dumps(v)[:300]}"
+            yield f"{at}{k}={json.dumps(v)[:600]}"
         else:
             yield from verdicts(v, f"{at}{k}.")
 for name in ("selection_sweep", "selection", "h1", "h2"):
@@ -80,8 +80,10 @@ for name in ("selection_sweep", "selection", "h1", "h2"):
         print("unreadable", f.name, e); continue
     if name.startswith("selection"):
         print(f.name, {k: v for k, v in d.items() if k != "table"})
-        for row in d.get("table", [])[:12]:
-            print("   ", json.dumps(row)[:200])
+        for r in d.get("table", []):
+            num = lambda k: f"{r[k]:.3g}" if isinstance(r.get(k), (int, float)) else r.get(k)
+            print(f"    {r.get('run')} step {r.get('step')}: skill {num('skill')}, beats the average guess at steps 4-13: "
+                  f"{r.get('beats_average_4_13')} (p {num('p_4_13')}); {r.get('gates_note')}")
     else:
         print(f.name, *(list(verdicts(d)) or ["no verdict found, keys: " + ", ".join(map(str, d))]), sep="\n    ")
 PY

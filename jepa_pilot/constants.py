@@ -11,8 +11,8 @@ WINDOW = 10          # calibration and skill windows, in steps
 SKILL_MIN = 0.2      # horizon = first step where windowed skill drops below this
 
 # H2's condition 1: decoded real frames must keep this share of the high-band power, and that power must match the real picture. Without the
-# second part, a decoder that draws noise passes.
-MIN_HIGH_POWER, MIN_HIGH_CORR = 0.25, 0.5
+# second part, a decoder that draws noise passes. The correlation is taken after subtracting the static background, which alone gives 0.84.
+MIN_HIGH_POWER, MIN_HIGH_CORR = 0.25, 0.3
 
 # Object order in every `positions` array [T, object, xy]
 OBJECTS = ("player", "opponent")

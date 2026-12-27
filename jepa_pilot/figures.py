@@ -77,7 +77,7 @@ def panel_skill(axes, h1: dict, df: pd.DataFrame) -> None:
             h = h1["sets"][s]["player"][arm]["horizon_step"]
             if h < T:
                 dot(ax, h, C.SKILL_MIN, col)
-            keys.append((f"{name}: " + ("never lost" if h == T else "lost from the start" if h == C.CTX else f"lost from step {h}"), col))
+            keys.append((f"{name}: " + ("stays above 0.2" if h == T else f"below 0.2 from step {h}"), col))
         ax.axhline(0, color=INK, lw=0.8, zorder=2)
         dashed(ax, C.SKILL_MIN)
         ax.set_ylim(-0.27, 1.02)
@@ -147,7 +147,7 @@ def main_figure(h1: dict, h2: dict) -> None:
     panel_skill(col(0.063, 0.25), h1, skill)
     panel_loss(fig.add_axes([0.495, low, 0.16, high + h - low]), h1, scores)
     panel_bands(col(0.74, 0.245), h2, corr)
-    for x, t in ((0.012, "(a) How long the player is tracked"), (0.36, "(b) Project 1's 4 px rule"), (0.69, "(c) Which band departs first")):
+    for x, t in ((0.012, "(a) Tracking skill, all sequences"), (0.36, "(b) Project 1's 4 px rule"), (0.69, "(c) Which band departs first")):
         fig.text(x, 0.965, t, fontsize=8, weight="bold")
     for ext in ("png", "pdf"):
         with io.atomic(res / f"figure.{ext}") as tmp:

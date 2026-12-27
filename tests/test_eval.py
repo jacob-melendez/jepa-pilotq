@@ -264,6 +264,50 @@ def test_p1_departure_steps():
 
 
 # ------------------------------------------------------------------------------------------------ fakes with a known verdict
+def test_averaging_noisy_diamond_runs_is_not_a_jepa_win(world):
+    """DIAMOND knows exactly what the JEPA knows, but every run adds its own noise. The mean of 8 keeps 1/8 of it, and that isn't a win."""
+    world("oracle")
+    for s in te.SETS:
+        for r in io.load_rollouts(s, "real", "real", expect=N):
+            p, _ = predict("walk", r.positions, None, np.random.default_rng(r.seed))
+            for label in LABELS:
+                put(r, "jepa_latent", p, decoder(r.frames), label, 0)
+            for k in range(8):
+                g = p + np.random.default_rng([r.seed, k]).normal(0, 4, p.shape)
+                save_rollout(s, Rollout(r.seed, "diamond", f"r{k}", r.actions, g, frames=r.frames, policy=r.policy))
+    o = te.run_h1(N, check_p1=False)["h1"]
+    for s in te.SETS:
+        t = o[s]["jepa_vs_diamond_mean"]
+        assert t["direction"] == "better" and t["p"] <= 0.025                    # what used to be called support
+        assert not o[s]["supported"] and o[s]["only_through_sampling_noise"] and "only through the sampling noise" in o[s]["conclusion"]
+
+
+def test_a_jepa_that_is_worse_than_diamond_contradicts_h1(world):
+    world("average")
+    for s in te.SETS:
+        for r in io.load_rollouts(s, "real", "real", expect=N):
+            for k in range(8):
+                save_rollout(s, Rollout(r.seed, "diamond", f"r{k}", r.actions, r.positions, frames=r.frames, policy=r.policy))
+    o = te.run_h1(N, check_p1=False)
+    for s in te.SETS:
+        assert o["h1"][s]["significantly_worse_than"] == ["DIAMOND"] and "contradicts H1" in o["h1"][s]["conclusion"]
+        early = o["sets"][s]["player"]["diamond_mean"]["steps_4_13"]
+        assert early["sequences_closer_than_the_average_guess"] == N and early["median_raw_px"] < 0.01
+    assert o["h1"]["sets_agree"]
+
+
+def test_motion_level_sees_a_player_that_stops():
+    rng = np.random.default_rng(0)
+    truth = np.stack([synthetic.simulate(synthetic.random_actions(500, rng), rng)[:, 0] for _ in range(6)])
+    level = lambda p: np.median(te.motion_level(p, truth))
+    assert level(truth) == 1 and level(np.roll(truth, 1, 0)) > 0.5
+    for t in (40, 200, 340):
+        p = truth.copy()
+        p[:, t:] = truth[:, t:t + 1] + 10        # one jump, then still: a large variance over the whole rollout
+        assert level(p) == 0
+    assert np.isnan(te.motion_level(truth * np.nan, truth)).all()
+
+
 def h1(kind, world, **kw):
     world(kind, **kw)
     return te.run_h1(N, check_p1=False)
@@ -361,6 +405,34 @@ def test_h2_needs_a_ruler_that_can_see_fading(world_h2):
                 save_rollout(s, r)
     o = sp.run_h2(N, check_p1=False)
     assert all("diamond_fade_visible" in o["sets"][s]["verdict"] for s in te.SETS)
+    for s in te.SETS:                            # nothing seen through this decoder may sound like a result
+        r = o["sets"][s]
+        said = {k: v["conclusion"].startswith("Not testable") for k, v in r["power_table"].items()}
+        assert r["band_order"]["conclusion"].startswith("Not testable") and all(v != k.startswith("diamond_raw") for k, v in said.items())
+
+
+@pytest.mark.slow
+def test_h2_is_not_won_by_stopping_or_by_texture(world_h2):
+    """Two ways to have more high-band power than a fading DIAMOND without keeping any detail."""
+    rng = np.random.default_rng(0)
+    for kind, reason in (("stops", "predicted_player_moves"), ("texture", "no_added_texture")):
+        world_h2("oracle", h3=True)
+        for s in te.SETS:
+            for r in io.load_rollouts(s, "real", "real", expect=N):
+                p, f = r.positions.copy(), decoder(r.frames)
+                if kind == "stops":
+                    p[20:], f[20:] = p[19] + [6, 0], f[19]
+                else:
+                    f = (f + rng.normal(0, 15, f.shape)).clip(0, 255).round().astype(np.uint8)
+                for label in LABELS:
+                    put(r, "jepa_latent", p, f, label, 0)
+        o = sp.run_h2(N, check_p1=False)
+        for s in te.SETS:
+            v, c = o["sets"][s]["verdict"], o["sets"][s]["conditions"]
+            t = o["sets"][s]["jepa_vs_diamond_same_ruler"]
+            assert t["direction"] == "better" and t["p"] < 0.01                  # it would have won
+            assert v == f"not testable: {reason} failed" and c["decoder_keeps_high_band"]["ok"], (kind, v)
+            assert o["h3_spectral"][s]["conclusion"].startswith("Not testable") == (kind == "texture")
 
 
 def test_nearest_frame_control():
@@ -415,6 +487,44 @@ def test_sweep_selection(workdir, capsys):
     s = io.read_json(paths.results() / "selection_sweep.json")
     assert s["missing"] == ["sweep_p4_l3"] and (s["patch"], s["sigreg_weight"]) == (8, 0.09)     # an exact tie: cheaper patch, smaller weight
     assert len(s["ties"]) == 5
+
+
+def test_sweep_selection_ignores_deleted_runs_and_reports_gaps(workdir):
+    names = [f"sweep_p{p}_l{w}" for p in (4, 8) for w in ("0.09", "3", "100")]
+    q = {(n, s): 0.3 for n in names for s in (50, 100)}
+    q["sweep_p8_l3", 100] = 0.9
+    q |= {(n, 200): 0.95 for n in names[:1]}     # from an earlier, longer sweep whose folder was deleted
+    make_val(q)
+    paths.checkpoint(names[0], 200).unlink()
+    choose = lambda *a: te.main(["select", "--stage", "sweep", "--force", *a])
+    result = lambda: io.read_json(paths.results() / "selection_sweep.json")
+    assert choose() == 0 and result()["run"] == "sweep_p8_l3" and "warning" not in result()
+    # the best run's last checkpoint wasn't scored: refused, or recorded
+    shutil.rmtree(paths.rollout_dir("VAL", "jepa_latent", "sweep_p8_l3@0000100"))
+    with pytest.raises(SystemExit, match="refusing"):
+        choose()
+    assert choose("--allow-missing") == 0 and result()["missing"] == ["sweep_p8_l3"] and "100" in result()["problems"][0]
+    # an extra run that is still training
+    paths.run_dir("sweep_p8_l30").mkdir()
+    assert choose("--allow-missing") == 0 and result()["missing"] == ["sweep_p8_l3", "sweep_p8_l30"]
+
+
+def test_sweep_selection_refuses_unequal_lengths_and_says_when_nothing_works(workdir):
+    names = [f"sweep_p{p}_l{w}" for p in (4, 8) for w in ("0.09", "3", "100")]
+    make_val({(n, 100): 0.0 for n in names} | {("sweep_p8_l30", 200): 0.5})
+    with pytest.raises(SystemExit, match="different lengths"):
+        te.main(["select", "--stage", "sweep"])
+    shutil.rmtree(paths.run_dir("sweep_p8_l30"))
+    assert te.main(["select", "--stage", "sweep"]) == 0
+    s = io.read_json(paths.results() / "selection_sweep.json")
+    assert (s["score"] <= 0) == ("warning" in s)
+
+
+def test_final_selection_for_fewer_seeds(workdir):
+    make_val({("final_s0", 50): 0.8, ("final_s0", 100): 0.3, ("final_s1", 50): 0.3, ("final_s1", 100): 0.95})
+    assert te.main(["select", "--stage", "final", "--runs", "final_s0"]) == 0
+    s = io.read_json(paths.results() / "selection.json")
+    assert s["runs"] == ["final_s0"] and s["step"] == 50 and s["missing"] == ["final_s1", "final_s2"]
 
 
 def test_final_selection_uses_one_step_for_all_seeds(workdir):

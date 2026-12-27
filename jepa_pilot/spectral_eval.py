@@ -18,7 +18,7 @@ from spectral_forensics.spectra import BANDS, EPS, band_limited_corr_all, radial
 
 from . import constants as C
 from . import io, paths
-from .tracking_eval import (ALPHA, H3_TEXT, SETS, EvalSet, add_eval_args, family, jsonable, motion_ratio, paired, say, selected_labels,
+from .tracking_eval import (ALPHA, H3_TEXT, SETS, EvalSet, add_eval_args, family, jsonable, motion_level, num, paired, say, selected_labels,
                             write_csv)
 
 NAMES = tuple(BANDS)                             # low, mid, high
@@ -27,7 +27,7 @@ THETA, ROLL, OFFSETS = 0.5, 21, (1, 7)           # Project 1's chance calibratio
 P1_DEPARTURES = {"low": 19.5, "mid": 12.5, "high": 10.5}       # what it gives on DIAMOND's original rollouts
 LATE = 50                                        # "late in the rollout" = the last 50 steps
 MIN_FADE = 0.25                                  # condition 2: share of DIAMOND's raw late fade (in log10) that must survive E and D
-MIN_MOTION = 0.5                                 # condition 3: predicted / true position variance over time
+MIN_MOTION = 0.5                                 # condition 3: predicted / true position variance inside 50-step windows (motion_level)
 FALL = -0.1                                      # a band "falls" if it is significantly below 0 and loses over 20% of its power
 
 
@@ -42,6 +42,14 @@ def corr_error(a, b) -> np.ndarray:
     """1 - band-limited correlation of two videos, [T, 3]. NaN where a frame is constant."""
     c = band_limited_corr_all(to_luma(a), to_luma(b))
     return 1 - np.stack([c[n] for n in NAMES], 1)
+
+
+def moving_corr(a, b, background) -> np.ndarray:
+    """Band-limited correlation of two videos [T, 3] after subtracting one still frame [H, W, 3] from both. Without that, the static ring and
+    crowd alone correlate 0.84 in the high band, and an unrelated game 0.71. NaN where nothing is left."""
+    still = to_luma(background)
+    c = band_limited_corr_all(to_luma(a) - still, to_luma(b) - still)
+    return np.stack([c[n] for n in NAMES], 1)
 
 
 def chance_pairs(n: int) -> list[tuple[int, int]]:
@@ -75,6 +83,7 @@ def measure(S: EvalSet, labels: list[str]) -> dict:
     """All curves of one set. Scores and errors are [k, n, T, 3] with k = JEPA seeds (each with its own decoder); raw DIAMOND has k = 1."""
     real = [r.frames for r in S.real]
     lp_real = np.stack([log_power(f) for f in real])
+    still = np.median(np.concatenate([f[::10] for f in real]), 0).round().astype(np.uint8)
     score, err, chance = {}, {}, {}
     out = {"score": score, "err": err, "chance": chance, "keep": [], "decoded_corr": [], "ruler_runs": None}
 
@@ -102,7 +111,7 @@ def measure(S: EvalSet, labels: list[str]) -> dict:
         lp_dec = np.stack([log_power(f) for f in dec])
         lin = lambda lp: (10 ** lp[:, C.CTX:, HIGH]).sum(1)    # total high-band power per sequence
         out["keep"].append(np.median(lin(lp_dec) / lin(lp_real)))
-        out["decoded_corr"].append(np.nanmedian(1 - np.stack([corr_error(a, b)[C.CTX:] for a, b in zip(dec, real)]), axis=(0, 1)))
+        out["decoded_corr"].append(np.nanmedian(np.stack([moving_corr(a, b, still)[C.CTX:] for a, b in zip(dec, real)]), axis=(0, 1)))
         add("chance", "ruler", chance_curve(np.stack([corr_error(dec[j], dec[i]) for i, j in chance_pairs(S.n)])))
         lat = S.load("jepa_latent", label)
         near = [d[nearest_frames(r.positions, p)] for r, d, p in zip(lat, dec, dec_pos)]
@@ -135,12 +144,22 @@ def measure(S: EvalSet, labels: list[str]) -> dict:
         chance[arm] = chance["ruler"]
     del chance["ruler"]
     pos = [np.stack([r.positions[:, 0] for r in S.load("jepa_latent", l)]).astype(float) for l in labels]
-    out["motion"] = [float(np.median(motion_ratio(p, S.truth[:, :, 0]))) for p in pos]
+    out["motion"] = [float(np.median(motion_level(p, S.truth[:, :, 0]))) for p in pos]
     return out
 
 
+def rises(x) -> bool:
+    """Has this arm [n, T, 3] significantly more high-band power than the reference, over the whole rollout or its last 50 steps? That is
+    texture the model added, not detail it kept."""
+    for part in (x[:, C.CTX:, HIGH], x[:, -LATE:, HIGH]):
+        t = paired(part.mean(1), np.zeros(len(x)), "higher")
+        if t["direction"] == "better" and t["p"] <= ALPHA and t["median_diff"] > -FALL:
+            return True
+    return False
+
+
 def conditions(M: dict, labels: list[str]) -> dict:
-    """PLAN section 4's three conditions, each checked for every seed's own decoder and rollouts. One failure makes H2 untestable."""
+    """PLAN section 4's four conditions, each checked for every seed's own decoder and rollouts. One failure makes H2 untestable."""
     raw_late = M["score"]["diamond_raw"][0, :, -LATE:, HIGH].mean(1)
     raw_test, fade = paired(raw_late, 0 * raw_late, "higher"), []
     for x in M["score"]["diamond_ruler"]:
@@ -151,12 +170,14 @@ def conditions(M: dict, labels: list[str]) -> dict:
                      "ok": bool(t["direction"] == "worse" and t["p"] <= ALPHA and share >= MIN_FADE)})
     raw_ok = raw_test["direction"] == "worse" and raw_test["p"] <= ALPHA
     corr = [x[HIGH] for x in M["decoded_corr"]]
+    added = [rises(x) for x in M["score"]["jepa_latent"]]
     c = {"decoder_keeps_high_band": {"value": dict(zip(labels, M["keep"])), "minimum": C.MIN_HIGH_POWER,
                                      "correlation": dict(zip(labels, corr)), "minimum_correlation": C.MIN_HIGH_CORR,
                                      "ok": bool(np.min(M["keep"]) >= C.MIN_HIGH_POWER and np.min(corr) >= C.MIN_HIGH_CORR)},
          "diamond_fade_visible": {"raw_late_high_log10": np.median(raw_late), "raw_fade_significant": raw_ok, "minimum_share": MIN_FADE,
                                   "value": dict(zip(labels, fade)), "ok": raw_ok and all(f["ok"] for f in fade)},
-         "predicted_player_moves": {"value": dict(zip(labels, M["motion"])), "minimum": MIN_MOTION, "ok": min(M["motion"]) >= MIN_MOTION}}
+         "predicted_player_moves": {"value": dict(zip(labels, M["motion"])), "minimum": MIN_MOTION, "ok": bool(np.min(M["motion"]) >= MIN_MOTION)},
+         "no_added_texture": {"value": dict(zip(labels, added)), "ok": not any(added)}}
     return {**c, "all_ok": all(x["ok"] for x in c.values())}
 
 
@@ -232,6 +253,11 @@ def evaluate_set(S: EvalSet, labels: list[str]) -> tuple[dict, dict, list, list,
                            for a, x in seq.items()},
            "decoded_real_vs_real_correlation": {l: dict(zip(NAMES, c)) for l, c in zip(labels, M["decoded_corr"])},
            "band_order": band_order(M, S.T)}
+    if blind := [k for k in ("decoder_keeps_high_band", "diamond_fade_visible") if not cond[k]["ok"]]:
+        # Everything but raw DIAMOND is seen only through a decoder that failed its own test: keep the numbers, drop the sentences
+        for r in [out["band_order"], *(x for a, x in out["power_table"].items() if not a.startswith("diamond_raw"))]:
+            r["conclusion"] = f"Not testable ({', '.join(blind)} failed)"
+    out["arms_with_added_texture"] = [a for a in ("jepa_latent", "jepa_pixel", "jepa_noise") if any(map(rises, M["score"].get(a, ())))]
     if "diamond_ruler_r0_r7" in high:
         out["jepa_vs_diamond_same_ruler_r0_r7"] = paired(high["jepa_latent"], high["diamond_ruler_r0_r7"], "higher")
 
@@ -271,7 +297,9 @@ def run_h2(n: int, check_p1: bool) -> dict:
             r = out["h3_spectral"][s]
             r |= {"pixel_vs_latent": l, "pixel_vs_noise": z, "conclusion": r["conclusion"] + (size_note(l, z) if r["supported"] else "")}
             if not out["sets"][s]["conditions"]["decoder_keeps_high_band"]["ok"]:
-                r |= {"supported": False, "conclusion": "Not testable: the decoder loses too much of the high band"}
+                r |= {"supported": False, "conclusion": "Not testable: the decoder doesn't keep the high band"}
+            elif added := {"jepa_latent", "jepa_noise"} & set(out["sets"][s]["arms_with_added_texture"]):     # more texture isn't better
+                r |= {"supported": False, "conclusion": f"Not testable: {' and '.join(sorted(added))} gain high-band power (artefacts)"}
     else:
         out["h3_spectral"] = {"not_run": "jepa_pixel or jepa_noise rollouts don't exist for every set"}
 
@@ -289,12 +317,14 @@ def print_h2(o: dict) -> None:
         c = r["conditions"]
         print(f"\n{s}{' (primary)' if s == 'P20' else ' (secondary)'}: H2 {r['verdict']}")
         print("  " + say(r["jepa_vs_diamond_same_ruler"], "JEPA's high-band score", "DIAMOND's", " log10"))
-        keep, moves = (min(c[k]["value"].values()) for k in ("decoder_keeps_high_band", "predicted_player_moves"))
+        worst = lambda d: None if None in d.values() else min(d.values())
+        keep, moves = (worst(c[k]["value"]) for k in ("decoder_keeps_high_band", "predicted_player_moves"))
         fade = min(f["share_of_raw_fade"] for f in c["diamond_fade_visible"]["value"].values())
-        corr = min(c["decoder_keeps_high_band"]["correlation"].values())
-        print(f"  worst seed: the decoder keeps {100 * keep:.0f}% of the high band (needs {100 * C.MIN_HIGH_POWER:.0f}%), correlation {corr:.2f} (needs "
+        corr = worst(c["decoder_keeps_high_band"]["correlation"])
+        print(f"  worst seed: the decoder keeps {100 * keep:.0f}% of the high band (needs {100 * C.MIN_HIGH_POWER:.0f}%), correlation {num(corr)} (needs "
               f"{C.MIN_HIGH_CORR}); {100 * fade:.0f}% of DIAMOND's fade shows through it (needs {100 * MIN_FADE:.0f}%); "
-              f"predicted position variance is {moves:.2f} of the real one (needs {MIN_MOTION})")
+              f"the predicted player moves {num(moves)} times as much as the real one (needs {MIN_MOTION}); "
+              f"added texture: {'yes' if any(c['no_added_texture']['value'].values()) else 'no'}")
         for a, x in r["power_table"].items():
             m = x["median_log10"]
             print(f"  {a:20s} low {m['low']:+.2f}  mid {m['mid']:+.2f}  high {m['high']:+.2f}   {x['conclusion']}")

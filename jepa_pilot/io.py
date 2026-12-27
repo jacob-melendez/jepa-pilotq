@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -175,6 +176,18 @@ def load_rollouts(set_name: str, arm: str, run: str, expect: int | None = None) 
 def list_runs(set_name: str, arm: str) -> list[str]:
     d = paths.work() / "rollouts" / set_name / arm
     return sorted(p.name for p in d.iterdir() if p.is_dir()) if d.exists() else []
+
+
+def drop_rollouts(run: str, step: int | None = None, sets: tuple[str, ...] = ("VAL", "P20", "R20")) -> None:
+    """Call before a run (or one step's probe or decoder) is made anew: rollouts are skipped if their file exists, so those of the earlier
+    model would pass for the new one's. VAL is deleted. The test sets are never scored twice by accident: there it stops instead."""
+    old = {s: sorted((paths.work() / "rollouts" / s).glob(f"*/{run}@{'*' if step is None else f'{step:07d}*'}")) for s in sets}
+    if scored := [d for s, dirs in old.items() if s != "VAL" for d in dirs]:
+        raise SystemExit("\n".join([f"The test sets were already scored with an earlier version of {run}. If they really should be scored again, "
+                                    "delete these folders by hand first:", *map(str, scored)]))
+    for d in old.get("VAL", ()):
+        shutil.rmtree(d)
+        print(f"deleted {d}: made by an earlier version of {run}", flush=True)
 
 
 def track_positions(frames: np.ndarray) -> np.ndarray:

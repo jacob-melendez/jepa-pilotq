@@ -38,7 +38,7 @@ if ! command -v uv >/dev/null; then
 fi
 VENV=$JEPA_WORK/venv
 PY=$VENV/bin/python
-[ -x "$PY" ] || uv venv --python 3.11 "$VENV"
+[ -x "$PY" ] || uv venv --python-preference only-managed --python 3.11 "$VENV"   # not the login node's own: GPU nodes may lack it
 
 # ---- 3. packages
 say "Installing packages (the first time takes several minutes)"
@@ -71,14 +71,17 @@ print("weights OK")
 PYEOF
 
 # ---- 6. scratch deletes files that look 90 days old, and unpacked packages keep their original dates
-find "$VENV" "$P1" -not -newermt '-1 day' -exec touch -h -c {} + 2>/dev/null || true
+find "$VENV" "$P1" "$UV_PYTHON_INSTALL_DIR" -not -newermt '-1 day' -exec touch -h -c {} + 2>/dev/null || true
 
 say "Checking"
-OMP_NUM_THREADS=2 "$PY" -m pytest -q -m "not slow" tests
+TESTS="passed"
+OMP_NUM_THREADS=2 "$PY" -m pytest -q -m "not slow" tests ||
+  TESTS="FAILED. Everything is installed, but paste the lines above back before you submit jobs"
 cat <<EOF
 
 Setup finished.
   Large files   $JEPA_WORK
   Python        $PY
+  Tests         $TESTS
 Next: bash slurm/submit.sh probe
 EOF

@@ -71,7 +71,6 @@ class Decoder(nn.Module):
         self.register_buffer("z_mean", torch.zeros(C.EMBED))
         self.register_buffer("z_std", torch.ones(C.EMBED))
         self.register_buffer("median", torch.zeros(3, C.SIZE, C.SIZE))
-        self.register_buffer("roundtrip_cov", torch.zeros(C.EMBED, C.EMBED, dtype=torch.float64))   # of E(D(z)) - z, z = E(real frame)
 
     def forward(self, z: Tensor) -> Tensor:
         h = self.stem((z - self.z_mean) / self.z_std).view(len(z), self.width[0], 4, 4)
@@ -172,14 +171,15 @@ def spaced(rows: np.ndarray, n: int) -> np.ndarray:
 
 
 def compare(real: np.ndarray, dec: np.ndarray, median: np.ndarray) -> dict:
-    """Band power, band correlation and tracker position of decoded frames against the real ones."""
-    from spectral_forensics.spectra import band_limited_corr_all, to_luma
+    """Band power, band correlation (without the static background) and tracker position of decoded frames against the real ones."""
+    from .spectral_eval import moving_corr
+    corr = np.nanmedian(moving_corr(dec, real, median), 0)       # NaN if the decoder draws nothing but the background
     pr, pd = band_power(real), band_power(dec)
     pm = band_power(median[None])
     tr, td = io.track_positions(real), io.track_positions(dec)
     out = {"n": len(real), "l1_levels": float(np.abs(real.astype(np.float32) - dec).mean()),
            "power_ratio": {b: float(np.median(pd[b] / pr[b])) for b in pr},
-           "correlation": {b: float(np.nanmedian(v)) for b, v in band_limited_corr_all(to_luma(dec), to_luma(real)).items()},
+           "correlation": {b: float(c) if np.isfinite(c) else None for b, c in zip(pr, corr)},
            # what a decoder that only ever draws the static background would score
            "power_ratio_background_only": {b: float(np.median(pm[b] / pr[b])) for b in pr}}
     for k, name in enumerate(C.OBJECTS):
@@ -204,10 +204,10 @@ def evaluate(model: WorldModel, dec: Decoder, d: io.Dataset) -> dict:
         out[name] = compare(x, dec.decode(Z), median)
         # 1 would mean that a round trip moves a latent as far as swapping it for the average latent
         out[name]["roundtrip_error_rel"] = float(np.sqrt((e ** 2).sum(1).mean() / Z.var(0).sum()))
-        # the part of the error that is the same for every frame; the noise arm has no such constant push
+        # the part of the error that is the same for every frame
         out[name]["roundtrip_bias_share"] = float((e.mean(0) ** 2).sum() / (e ** 2).sum(1).mean())
         power, corr = out[name]["power_ratio"]["high"], out[name]["correlation"]["high"]
-        out[name]["keeps_high_band"] = power >= C.MIN_HIGH_POWER and corr >= C.MIN_HIGH_CORR
+        out[name]["keeps_high_band"] = power >= C.MIN_HIGH_POWER and corr is not None and corr >= C.MIN_HIGH_CORR
     return out
 
 
@@ -221,6 +221,8 @@ def main(argv=None) -> int:
     stop, dev = catch_signals(), device()
     out = paths.eval_dir(a.run, a.step)
     pt, js, last = out / "decoder.pt", out / "decoder.json", out / "decoder_last.pt"
+    if a.force or not pt.exists():
+        io.drop_rollouts(a.run, a.step, ("P20", "R20"))      # their frames came from the old decoder
     if a.force:
         for f in (js, pt, last):
             f.unlink(missing_ok=True)
@@ -234,8 +236,6 @@ def main(argv=None) -> int:
         dec = train(x, encode_frames(model, x), last, a.train_steps, stop, dev)
         if dec is None:
             return AGAIN
-        val = np.concatenate([spaced(d.frames(C.VAL, p), EVAL_FRAMES) for p in range(len(C.POLICIES))])
-        dec.roundtrip_cov[:] = torch.as_tensor(np.cov(roundtrip_errors(model, dec, encode_frames(model, d.pixels[val])), rowvar=False))
         dec.save(pt)
     res = {"run": a.run, "step": a.step, "train_steps": a.train_steps, **evaluate(model, Decoder.load(pt, dev), d)}
     io.write_json(js, res)

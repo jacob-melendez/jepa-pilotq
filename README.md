@@ -46,7 +46,7 @@ bash setup_farmshare.sh
 bash slurm/submit.sh probe
 ```
 
-The job runs for about 6 minutes, plus the wait. Then:
+The job runs for about 12 minutes, plus the wait. Then:
 
 ```bash
 bash slurm/status.sh
@@ -55,6 +55,7 @@ bash slurm/status.sh
 - `REQUEUE_WORKS`: jobs can restart themselves. Use the commands below as they are.
 - `REQUEUE_REFUSED`: add `--chain 3` to the `data`, `sweep` and `final` commands. See [If something stops](#if-something-stops).
 - `WORK_MISSING`: GPU nodes can't see the large files. Paste the output back before going on.
+- None of the `REQUEUE` lines: the job ended too early. Submit it again.
 
 **Paste back:** the whole status block.
 
@@ -64,10 +65,11 @@ bash slurm/status.sh
 bash slurm/submit.sh data
 ```
 
-The smoke test trains with the real settings, stops, resumes, and measures the speed.
+The smoke test trains with the real settings, stops, resumes, and measures the speed. Then it runs the probes, rollouts and decoder once on the GPU.
 
 **Paste back:** the status block, once `SMOKE_OK` appears in it. Its `SMOKE` lines give the real hours for the next two steps, at patch 8
-and patch 4. The length of the runs (`SWEEP_STEPS`, `FINAL_STEPS`) is settled here.
+and patch 4. The length of the runs is settled here. To change it, edit `steps` in `configs/sweep.toml` or
+`configs/final.toml` before the first submission, so that every later command uses the same number.
 
 ### 5. Sweep
 
@@ -78,6 +80,7 @@ bash slurm/submit.sh sweep
 ```
 
 **Paste back:** the status block, once `selection_sweep.json` appears in it. Check the choice before going on, because the final runs use it.
+If no run beats the average guess, `submit.sh final` refuses.
 
 ### 6. Final runs and analysis
 
@@ -106,10 +109,10 @@ of them include the wait in the queue: from 10 minutes at night to several hours
 
 | Job | Node | Makes | Time (estimate) |
 |---|---|---|---|
-| `00` | GPU | A log: hardware, internet, requeue test, first speed test | 6 min |
+| `00` | GPU | A log: hardware, internet, requeue test, first speed test | 12 min |
 | `01` | CPU | Project 1's 20 rollouts (P20), 100k training steps, the average-position baseline, 20 random-action sequences (R20) | about 1 h |
 | `02` | CPU | 8 DIAMOND runs on each P20 and R20 sequence | 1–2 h |
-| `03` | GPU | A log: training speed, resume test, projected hours | 20 min |
+| `03` | GPU | A log: training speed, resume test, projected hours, one pass through probes, rollouts and decoder | 25 min |
 | `04` | GPU, 6 jobs | Sweep runs with probes and validation rollouts | 2–5 GPU-hours in total |
 | `04b` | CPU | `results/selection_sweep.json`: patch size and SIGReg weight | minutes |
 | `05` | GPU, 3 jobs | Final models `final_s0`, `final_s1`, `final_s2` | 1–4 GPU-hours in total at patch 8, 4–16 at patch 4 |
@@ -126,7 +129,7 @@ Only 4 of your GPU jobs run at once, and 32 may be queued. The rest wait with th
 bash slurm/submit.sh final --dry-run
 ```
 
-Settings are environment variables. For example, an extra sweep run at another weight, followed by a new selection:
+An extra sweep run at another weight, followed by a new selection:
 
 ```bash
 SWEEP_PATCHES=8 SWEEP_WEIGHTS=30 bash slurm/submit.sh sweep
@@ -137,12 +140,34 @@ SWEEP_PATCHES=8 SWEEP_WEIGHTS=30 bash slurm/submit.sh sweep
 **Jobs continue by themselves.** A GPU job asks for 4 hours. Ten minutes before the end Slurm warns it; it saves, goes back into the queue and
 continues later. Training also saves every 10 minutes, in case a node fails.
 
-**After an error or a cancelled job,** fix the cause and submit the same stage again. Finished work is skipped, unfinished runs continue, and jobs
-that are still queued aren't submitted twice. `status.sh` shows the last lines of every log with an error.
+**After an error or a cancelled job,** fix the cause and submit the same stage again. Finished GPU jobs aren't queued again, unfinished runs continue,
+and jobs that are still queued aren't submitted twice. `status.sh` shows the last lines of every log with an error.
 
 ```bash
 bash slurm/submit.sh final
 ```
+
+If only the analysis failed, this is enough:
+
+```bash
+bash slurm/submit.sh 07
+```
+
+**If one run can't finish** (its log says `not finite`, or there is no time for it), submitting again won't help. Go on without it; the selection file
+records what is missing. For the sweep:
+
+```bash
+SELECT_ARGS=--allow-missing bash slurm/submit.sh 04b
+```
+
+For the final runs, for example without seed 2:
+
+```bash
+FINAL_SEEDS="0 1" bash slurm/submit.sh final
+```
+
+**To train a run anew,** delete its folder in `$WORK/runs`. Its validation rollouts are then deleted too. If the test sets were already scored with the
+old model, the job stops and lists what to delete by hand.
 
 **If FarmShare refuses requeueing,** submit a chain. Each job continues the one before, and the next stage waits for the last. Links that aren't
 needed finish at once.

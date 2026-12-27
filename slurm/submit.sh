@@ -11,7 +11,9 @@
 #   --dry-run    print the sbatch commands and submit nothing
 #
 # Environment: SWEEP_PATCHES="8 4"  SWEEP_WEIGHTS="0.09 3 100"  SWEEP_STEPS=<configs/sweep.toml>  FINAL_SEEDS="0 1 2"  FINAL_STEPS=<configs/final.toml>
-#              SELECT_ARGS="..." (extra arguments for the selection in 04b and 06b)
+#              SELECT_ARGS="--allow-missing" (choose among the finished runs in 04b and 06b)  FINAL_ANYWAY=1 (go on although the sweep found nothing)
+#
+# Finished training, validation and test-set jobs aren't submitted again.
 # shellcheck disable=SC2086  # the lists of patches, weights, seeds and job names are split into words on purpose
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -24,7 +26,7 @@ FINAL_SEEDS=${FINAL_SEEDS:-0 1 2}
 FINAL_STEPS=${FINAL_STEPS:-$(sed -n 's/^steps *= *\([0-9]*\).*/\1/p' configs/final.toml)}
 MAX_GPU_QUEUED=32   # FarmShare's limit per user; 4 run at once
 
-usage() { sed -n '2,/^# *SELECT_ARGS/{s/^# \{0,1\}//;p}' slurm/submit.sh; exit "${1:-0}"; }
+usage() { sed -n '2,/^# Finished/{s/^# \{0,1\}//;p}' slurm/submit.sh; exit "${1:-0}"; }
 STAGE="" CHAIN=1 DRY=""
 while [ $# -gt 0 ]; do
   case $1 in
@@ -90,6 +92,36 @@ submit() {
 }
 queued() { [ -n "${IDS[$1]:-}" ]; }
 
+# ---------------------------------------------------------------------------------------- what exists already
+finished() { [ -n "$COUNTING" ] || echo "finished   $1"; }   # said instead of submitting; whatever comes after it need not wait
+
+# same_config <run> <patch> <weight> <steps>: training refuses an existing run with other settings, but only after the wait in the queue
+same_config() {
+  local f=$WORK/runs/$1/config.json
+  [ ! -f "$f" ] || "$WORK/venv/bin/python" -c 'import json, sys
+c = json.load(open(sys.argv[1])); have = [c["model"]["patch"], c["train"]["sigreg_weight"], c["train"]["steps"]]
+sys.exit(have != [float(x) for x in sys.argv[2:]] and f"{sys.argv[1]}: patch, weight, steps = {have}")' "$f" "$2" "$3" "$4" ||
+    die "$1 exists with other settings than this command asks for (patch $2, weight $3, $4 steps). Set the same ones as before, or delete its folder to train it anew."
+}
+count() { { find "$@" -maxdepth 1 -name 's*_t*.npz' 2>/dev/null || true; } | wc -l; }
+validated() {   # <run>: trained, and every kept checkpoint has probes and all validation rollouts
+  local f step want
+  [ -f "$WORK/runs/$1/DONE" ] || return 1
+  want=$(count "$WORK/rollouts/VAL/real/real")
+  [ "$want" -gt 0 ] || return 1
+  for f in "$WORK/runs/$1"/step_*.pt; do
+    step=$(basename "$f" .pt); step=${step#step_}
+    [ -f "$WORK/runs/$1/eval/$step/probes.json" ] && [ "$(count "$WORK/rollouts/VAL/jepa_latent/$1@$step")" = "$want" ] || return 1
+  done
+}
+tested() {   # <run>: decoder and all rollouts at the chosen step. 7 JEPA and baseline folders per set, DIAMOND's 9 on P20 and 8 on R20
+  local step
+  [ -f "$RESULTS/selection.json" ] || return 1
+  step=$("$WORK/venv/bin/python" -c 'import json, sys; s = json.load(open(sys.argv[1])); print("%07d" % s["step"] if sys.argv[2] in s["runs"] else "")' \
+    "$RESULTS/selection.json" "$1") && [ -n "$step" ] && [ -f "$WORK/runs/$1/eval/$step/decoder.json" ] || return 1
+  [ "$(count "$WORK"/rollouts/{P20,R20}/*/"$1@$step"*)" = 620 ]
+}
+
 # ---------------------------------------------------------------------------------------- pieces
 need_dataset() {
   local f
@@ -105,33 +137,62 @@ j03() {
   submit jepa-03-smoke 03_smoke.sbatch jepa-01-data "$SWEEP_STEPS" "$FINAL_STEPS"
 }
 j04() {
-  local p w
+  local p w f run
   need_dataset
+  for f in "$WORK"/runs/sweep_*/config.json; do   # runs of different lengths can't be compared
+    [ ! -f "$f" ] || "$WORK/venv/bin/python" -c 'import json, sys
+have = json.load(open(sys.argv[1]))["train"]["steps"]; sys.exit(have != int(sys.argv[2]) and f"{sys.argv[1]} has {have} steps")' "$f" "$SWEEP_STEPS" ||
+      die "this command asks for sweep runs of $SWEEP_STEPS steps, but there is one of another length. Set SWEEP_STEPS as before, or delete the old run folders."
+  done
   for p in $SWEEP_PATCHES; do for w in $SWEEP_WEIGHTS; do
-    submit "sweep_p${p}_l$w" 04_sweep.sbatch "" "sweep_p${p}_l$w" "$p" "$w" "$SWEEP_STEPS"
+    run=sweep_p${p}_l$w
+    same_config "$run" "$p" "$w" "$SWEEP_STEPS"
+    if validated "$run"; then finished "$run"; else submit "$run" 04_sweep.sbatch "" "$run" "$p" "$w" "$SWEEP_STEPS"; fi
   done; done
+  if [ -n "$COUNTING" ] && [ "$NEW_GPU" -gt 0 ] && queued jepa-04b-select; then
+    die "a selection (04b) that wouldn't wait for these runs is already queued. First:  scancel --name=jepa-04b-select   Then repeat this command."
+  fi
 }
 j04b() {
-  local n after=""
+  local n p w after=""
+  if [ -z "$COUNTING$DRY${SELECT_ARGS:-}" ]; then
+    for p in 8 4; do for w in 0.09 3 100; do
+      n=sweep_p${p}_l$w
+      [ -f "$WORK/runs/$n/DONE" ] || queued "$n" ||
+        echo "WARNING    $n isn't finished or queued, so the selection will refuse. To choose without it, use SELECT_ARGS=--allow-missing"
+    done; done
+  fi
   for n in "${!IDS[@]}"; do if [[ $n == sweep_* ]]; then after+=" $n"; fi; done
   submit jepa-04b-select 04b_select.sbatch "$(printf '%s\n' $after | sort)" ${SELECT_ARGS:-}
 }
 j05() {
-  local s sel=$RESULTS/selection_sweep.json patch weight
+  local s sel=$RESULTS/selection_sweep.json patch weight good
   [ -f "$sel" ] || die "$STAGE needs $sel. Run first and wait for it:  bash slurm/submit.sh sweep"
-  read -r patch weight < <("$WORK/venv/bin/python" -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s["patch"], s["sigreg_weight"])' "$sel") ||
+  read -r patch weight good < <("$WORK/venv/bin/python" -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s["patch"], s["sigreg_weight"], s.get("score", 1) > 0)' "$sel") ||
     die "can't read patch and sigreg_weight from $sel"
-  for s in $FINAL_SEEDS; do submit "final_s$s" 05_train.sbatch "" "final_s$s" "$s" "$patch" "$weight" "$FINAL_STEPS"; done
+  [ "$good" = True ] || [ "${FINAL_ANYWAY:-0}" = 1 ] ||
+    die "no sweep run beats the average guess on validation, so final runs would most likely be wasted (PLAN section 9). To go on anyway: FINAL_ANYWAY=1"
+  for s in $FINAL_SEEDS; do
+    same_config "final_s$s" "$patch" "$weight" "$FINAL_STEPS"
+    if [ -f "$WORK/runs/final_s$s/DONE" ]; then finished "final_s$s"
+    else submit "final_s$s" 05_train.sbatch "" "final_s$s" "$s" "$patch" "$weight" "$FINAL_STEPS"; fi
+  done
 }
-j06a() { local s; for s in $FINAL_SEEDS; do submit "jepa-06a-final_s$s" 06a_validate.sbatch "final_s$s" "final_s$s"; done; }
-j06b() { submit jepa-06b-select 06b_select.sbatch "$(printf 'jepa-06a-final_s%s ' $FINAL_SEEDS)" ${SELECT_ARGS:-}; }
+j06a() {
+  local s
+  for s in $FINAL_SEEDS; do
+    if validated "final_s$s"; then finished "jepa-06a-final_s$s"; else submit "jepa-06a-final_s$s" 06a_validate.sbatch "final_s$s" "final_s$s"; fi
+  done
+}
+j06b() { submit jepa-06b-select 06b_select.sbatch "$(printf 'jepa-06a-final_s%s ' $FINAL_SEEDS)" --runs $(printf 'final_s%s ' $FINAL_SEEDS) ${SELECT_ARGS:-}; }
 j06c() {
   local s n
   n=$({ find "$WORK"/rollouts/{P20,R20}/diamond/r[0-7] -name 's*.npz' 2>/dev/null || true; } | wc -l)
   [ "$n" -ge 320 ] || queued jepa-02-diamond ||
     die "$STAGE needs DIAMOND's rollouts (found $n of 320 files) and job 02 isn't queued. Run first:  bash slurm/submit.sh 02"
   for s in $FINAL_SEEDS; do
-    submit "jepa-06c-final_s$s" 06c_rollouts.sbatch "jepa-06b-select jepa-02-diamond" "final_s$s"
+    if tested "final_s$s"; then finished "jepa-06c-final_s$s"
+    else submit "jepa-06c-final_s$s" 06c_rollouts.sbatch "jepa-06b-select jepa-02-diamond" "final_s$s"; fi
   done
 }
 j07() { submit jepa-07-analysis 07_analysis.sbatch "jepa-02-diamond $(printf 'jepa-06c-final_s%s ' $FINAL_SEEDS)"; }

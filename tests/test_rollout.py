@@ -34,8 +34,6 @@ def random_decoder(gain=1.0):
     dec = Decoder(SMALL).eval().requires_grad_(False)
     dec.median += 0.5
     dec.out.weight *= gain
-    A = torch.randn(C.EMBED, C.EMBED, dtype=torch.float64)
-    dec.roundtrip_cov[:] = A @ A.T
     return dec
 
 
@@ -165,7 +163,7 @@ def test_a_signal_stops_between_arms_and_the_next_call_finishes(ready, monkeypat
 # ------------------------------------------------------------------------------------------------ the control and the noise
 def test_a_perfect_decoder_leaves_nothing_between_the_arms():
     """Known answer: if E(D(z)) = z, all four rollouts are the same and the matched noise is zero."""
-    m, dirs = tiny_model(), torch.as_tensor(rollout.noise_directions([1, 2], 16, np.eye(C.EMBED)))
+    m, dirs = tiny_model(), torch.randn(2, 16, C.EMBED)
     z, a = torch.randn(2, C.CTX, C.EMBED), torch.randint(0, C.N_ACTIONS, (2, 16))
     base = rollout.run_arm("jepa_latent", m, z, a)
     for arm in rollout.LATENT_ARMS[1:]:
@@ -183,7 +181,7 @@ def test_oncetrip_is_the_plain_rollout_from_another_context():
 def test_noise_is_as_long_as_the_round_trip_error_at_every_step():
     m, T_ = tiny_model(), 12
     trip = lambda x: x + 0.3 * torch.sin(5 * x)
-    dirs = torch.as_tensor(rollout.noise_directions([7, 8], T_, np.diag(np.linspace(0, 1, C.EMBED))))
+    dirs = torch.randn(2, T_, C.EMBED) * torch.linspace(0, 1, C.EMBED)
     z, a = torch.randn(2, C.CTX, C.EMBED), torch.randint(0, C.N_ACTIONS, (2, T_))
     out = rollout.run_arm("jepa_noise", m, z, a, trip, dirs)
     # Rebuild what the model was shown and check that it explains the next prediction
@@ -196,12 +194,33 @@ def test_noise_is_as_long_as_the_round_trip_error_at_every_step():
     torch.testing.assert_close((out[:, 0] - z[:, 0]).norm(dim=1), (trip(z[:, 0]) - z[:, 0]).norm(dim=1), atol=1e-4, rtol=1e-4)
 
 
-def test_noise_directions_have_the_asked_covariance_and_belong_to_the_sequence():
-    A = np.random.default_rng(0).normal(size=(C.EMBED, 5)) * [5, 3, 2, 1, 1]        # low rank, as real errors nearly are
-    cov = A @ A.T
-    n = rollout.noise_directions([1000, 1001], 20000, cov)
-    np.testing.assert_allclose(np.cov(n[0], rowvar=False), cov, atol=0.05 * np.abs(cov).max())
-    assert np.array_equal(n[1], rollout.noise_directions([1001], 20000, cov)[0]) and not np.allclose(n[0], n[1])
+def test_noise_comes_from_another_sequence_and_is_as_persistent_as_a_round_trip_error(ready):
+    """The arm's directions are the next sequence's real round-trip errors at the same step."""
+    assert roll() == 0
+    model, dec = load_model(paths.checkpoint(RUN, STEP)), Decoder.load(paths.eval_dir(RUN, STEP) / "decoder.pt")
+    z = [r.latents for r in arms(ready, "jepa_real")]
+    errors = [encode_frames(model, dec.decode(x)) - x for x in z]
+    got = arms(ready, "jepa_noise")
+    for k in range(N):
+        d, donor = got[k].latents[:C.CTX] - z[k][:C.CTX], errors[(k + 1) % N][:C.CTX]
+        cos = (d * donor).sum(1) / np.linalg.norm(d, axis=1) / np.linalg.norm(donor, axis=1)
+        np.testing.assert_allclose(cos, 1, atol=1e-3)
+    with pytest.raises(SystemExit, match="two sequences"):
+        rollout.donor_errors(errors[:1])
+
+
+def test_a_new_probe_or_decoder_never_keeps_old_rollouts(ready, monkeypatch):
+    synthetic.make_dataset(paths.dataset(), n_train=3, n_val=1, ep_len=70)
+    monkeypatch.setattr(decoder, "BATCH", 8)
+    monkeypatch.setattr(decoder, "WIDTH", SMALL)
+    dec = ["--run", RUN, "--step", str(STEP), "--train-steps", "2", "--force"]
+    assert rollout.main(["--run", RUN, "--set", "VAL"]) == 0 and io.list_runs("VAL", "jepa_latent") == [ready]
+    assert probes.main(["--run", RUN, "--force"]) == 0 and io.list_runs("VAL", "jepa_latent") == []
+    assert decoder.main(dec) == 0 and roll() == 0
+    for cmd, args in ((probes, ["--run", RUN, "--force"]), (decoder, dec)):       # the test sets are never scored again by accident
+        with pytest.raises(SystemExit, match="already scored"):
+            cmd.main(args)
+    assert (paths.eval_dir(RUN, STEP) / "decoder.pt").exists() and (paths.eval_dir(RUN, STEP) / "probe.npz").exists()
 
 
 # ------------------------------------------------------------------------------------------------ probes and VAL
@@ -288,6 +307,17 @@ def test_band_power_sees_a_uniform_fade_and_a_blur():
     assert r["high"] < 0.25 < r["low"]
 
 
+def test_a_background_with_noise_is_not_a_good_decoder():
+    rng = np.random.default_rng(0)
+    f, other = (synthetic.render(synthetic.simulate(synthetic.random_actions(40, rng), rng)) for _ in range(2))
+    med = np.random.default_rng(1).integers(0, 256, (64, 64, 3)).astype(np.uint8)      # a busy background, as the ring and crowd are
+    boxers = lambda x: np.where((x != np.array(synthetic.BG)).any(-1, keepdims=True), x, med).astype(np.uint8)
+    noisy = lambda x: (x + rng.normal(0, 12, x.shape)).clip(0, 255).round().astype(np.uint8)
+    corr = lambda d: decoder.compare(boxers(f), d, med)["correlation"]["high"]
+    assert corr(noisy(np.repeat(med[None], 40, 0))) < 0.1 and corr(boxers(other)) < C.MIN_HIGH_CORR < corr(noisy(boxers(f)))
+    assert corr(np.repeat(med[None], 40, 0)) is None
+
+
 def test_interrupted_decoder_training_equals_uninterrupted(tmp_path, monkeypatch):
     monkeypatch.setattr(decoder, "BATCH", 8)
     monkeypatch.setattr(decoder, "WIDTH", SMALL)
@@ -316,7 +346,6 @@ def test_decoder_command_saves_on_a_signal_and_finishes_later(workdir, monkeypat
     assert decoder.main(args) == 0 and not (ev / "decoder_last.pt").exists()
     js, dec = io.read_json(ev / "decoder.json"), Decoder.load(ev / "decoder.pt")
     assert set(js["agent"]["power_ratio"]) == {"low", "mid", "high"} and js["agent"]["n"] == 30
-    assert dec.roundtrip_cov.trace() > 0
     out = dec.decode(np.zeros((3, C.EMBED)))
     assert out.shape == (3, 64, 64, 3) and out.dtype == np.uint8
     stamp = (ev / "decoder.pt").stat().st_mtime_ns

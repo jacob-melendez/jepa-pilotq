@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -31,9 +32,10 @@ H1_TEXT = {(True, True): "H1 supported: the JEPA tracks better than DIAMOND and 
            (True, False): "The JEPA beats DIAMOND only: both have lost the player",
            (False, True): "The JEPA beats the average guess only: it tracks, but isn't shown to track better than DIAMOND",
            (False, False): "H1 not supported (this isn't proof that they are equal)"}
-H3_TEXT = {(True, True): "Supported: pixel feedback is worse than latent feedback and worse than equally large noise",
+H3_TEXT = {(True, True): "Supported: pixel feedback is worse than latent feedback and worse than equally large errors taken from "
+                          "another sequence",
            (True, False): "Worse than latent feedback only: any repeated error of this size would do it",
-           (False, True): "Not supported: worse than noise, but not worse than latent feedback",
+           (False, True): "Not supported: worse than equally large errors of another sequence, but not worse than latent feedback",
            (False, False): "Not supported: pixel feedback isn't shown to be worse"}
 
 
@@ -159,6 +161,22 @@ def motion_ratio(pred, truth) -> np.ndarray:
     return np.array([p[k].var(0).sum() / t[k].var(0).sum() if k.any() else np.nan for p, t, k in zip(pred, truth, ok)])
 
 
+def motion_level(pred, truth, width: int = 50) -> np.ndarray:
+    """Does the predicted position keep moving? Its variance inside 50-step windows over the true one's: the median window of each half of the
+    rollout, and the lower half counts. One jump, or motion that stops half-way, passes motion_ratio but not this."""
+    ok = (np.isfinite(pred) & np.isfinite(truth)).all(-1)
+    T, out = pred.shape[1], []
+    w = min(width, T - C.CTX)
+    starts = np.linspace(C.CTX, T - w, int(np.ceil((T - C.CTX) / w))).round().astype(int)
+    var = lambda x, k: x[k].var(0).sum() if k.sum() > 1 else np.nan
+    for p, t, k in zip(pred, truth, ok):
+        v = np.array([[var(x[a:a + w], k[a:a + w]) for x in (p, t)] for a in starts])
+        with np.errstate(divide="ignore", invalid="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)      # nothing found in half a rollout: NaN, which passes no test
+            out.append(np.min([np.divide(*np.nanmedian(h, 0)) for h in np.array_split(v, min(2, len(v)))]))
+    return np.array(out)
+
+
 def lost_summary(steps: np.ndarray) -> dict:
     s = np.asarray(steps, float).ravel()
     q = np.nanpercentile(s, [25, 50, 75]).tolist() if np.isfinite(s).any() else [None] * 3
@@ -268,6 +286,8 @@ def evaluate_set(S: EvalSet, labels: list[str]) -> tuple[dict, dict, list, list]
         truth, guess = S.truth[:, :, o], S.guess[:, :, o]
         sc = {a: score_arm([p[:, :, o] for p in ps], guess, truth, S.seeds) for a, ps in arms.items()}
         g2, hb = sc["average_guess"]["e2"], {}
+        first = slice(C.CTX, C.CTX + C.WINDOW)
+        early = {a: np.sqrt(r["raw2"][:, first]) for a, r in sc.items()}      # raw distance in steps 4-13, [n, 10]
         out[obj] = {}
         for a, r in sc.items():
             h, hb[a] = horizon(r["e2"], g2), horizon(r["e2"], g2, idx)
@@ -276,6 +296,9 @@ def evaluate_set(S: EvalSet, labels: list[str]) -> tuple[dict, dict, list, list]
                 "skill_4_63": skill(r["e2"], g2), "raw_skill_4_63": skill(r["raw2"], g2),
                 "horizon_step": h, "horizon_ci95": np.percentile(hb[a], [2.5, 97.5]), "horizon_reached_end": h == S.T,
                 "raw_error_reaches_guess_at_step": overtaken(r["raw2"], g2),
+                # The pooled skill can be near 0 because a few sequences go wrong early while the model is right in most of them
+                "steps_4_13": {"median_raw_px": np.nanmedian(early[a]), "sequences_closer_than_the_average_guess":
+                               int((np.nanmean(early[a], 1) < np.nanmean(early["average_guess"], 1)).sum())},
                 "calibration_factor": [r["b"][:, :, a0].mean() for a0, _ in windows(C.SCORE[1])],
                 "variance_ratio": np.median(np.mean(r["motion"], 0)),
                 "variance_ratio_per_run": np.median(r["motion"], 1), "loss_4px": lost_summary(r["loss"]),
@@ -317,15 +340,28 @@ def run_h1(n: int, check_p1: bool) -> dict:
 
     test = lambda key, a, b: {s: paired(p[a][key], p[b][key]) for s, p in player.items()}
     vs_d, vs_g = test("rms", "jepa_latent", "diamond_mean"), test("rms", "jepa_latent", "average_guess")
-    out["h1"] = family({s: (vs_d[s], vs_g[s]) for s in SETS}, "better", H1_TEXT)
+    # DIAMOND's mean of 8 still holds 1/8 of the runs' variance, which counts against it. So the JEPA must also beat it with that part removed.
+    vs_c = {s: paired(p["jepa_latent"]["rms"], p["diamond_corrected"]) for s, p in player.items()}
+    strict = {s: max(vs_d[s], vs_c[s], key=lambda t: (t["direction"] != "better", t["p"])) for s in SETS}
+    out["h1"] = family({s: (strict[s], vs_g[s]) for s in SETS}, "better", H1_TEXT)
     for s in SETS:
-        p = player[s]
-        out["h1"][s] |= {"jepa_vs_diamond_mean": vs_d[s], "jepa_vs_average_guess": vs_g[s],
+        p, h = player[s], out["h1"][s]
+        won = lambda t, d="better": t["direction"] == d and t["p"] <= h["level"]
+        h["only_through_sampling_noise"] = won(vs_d[s]) and not won(vs_c[s])
+        h["significantly_worse_than"] = [who for t, who in ((vs_d[s], "DIAMOND"), (vs_g[s], "the average guess")) if won(t, "worse")]
+        h |= {"jepa_vs_diamond_mean": vs_d[s], "jepa_vs_average_guess": vs_g[s],
                          "diamond_mean_vs_average_guess": paired(p["diamond_mean"]["rms"], p["average_guess"]["rms"]),
                          "raw_jepa_vs_diamond_mean": paired(p["jepa_latent"]["raw"], p["diamond_mean"]["raw"]),
                          "raw_jepa_vs_average_guess": paired(p["jepa_latent"]["raw"], p["average_guess"]["raw"]),
-                         "jepa_vs_diamond_without_sampling_noise": paired(p["jepa_latent"]["rms"], p["diamond_corrected"])}
-    out["h1"]["sets_agree"] = out["h1"]["P20"]["conclusion"] == out["h1"]["R20"]["conclusion"]
+                         "jepa_vs_diamond_without_sampling_noise": vs_c[s]}
+    out["h1"]["sets_agree"] = all(out["h1"]["P20"][k] == out["h1"]["R20"][k] for k in ("conclusion", "significantly_worse_than"))
+    for s in SETS:                               # the caveats belong in the one sentence that gets quoted
+        h = out["h1"][s]
+        if h["only_through_sampling_noise"]:
+            h["conclusion"] += ". It beats the mean of 8 DIAMOND runs only through the sampling noise left in that mean"
+        for t, who in ((vs_d[s], "DIAMOND"), (vs_g[s], "the average guess")):
+            if who in h["significantly_worse_than"]:
+                h["conclusion"] += f". This contradicts H1: the JEPA is significantly worse than {who} ({t['median_diff']:+.2f} px, p = {t['p']:.2g})"
 
     if all("jepa_pixel" in p and "jepa_noise" in p for p in player.values()):
         vs_l, vs_n = test("rms", "jepa_pixel", "jepa_latent"), test("rms", "jepa_pixel", "jepa_noise")
@@ -375,9 +411,7 @@ def print_h1(o: dict) -> None:
         print(f"\n{s}: {h['conclusion']} (Holm p = {h['p_holm']:.2g})")
         print("  " + say(h["jepa_vs_diamond_mean"], "JEPA", "the DIAMOND mean"))
         print("  " + say(h["jepa_vs_average_guess"], "JEPA", "the average guess"))
-        c = h["jepa_vs_diamond_without_sampling_noise"]
-        if h["supported"] and not (c["direction"] == "better" and c["p"] <= h["level"]):
-            print("  CAUTION: this doesn't survive removing the noise left in a mean of only 8 DIAMOND runs: " + say(c, "JEPA", "DIAMOND"))
+        print("  " + say(h["jepa_vs_diamond_without_sampling_noise"], "JEPA", "the DIAMOND mean without its leftover sampling noise"))
         for a, r in p.items():
             if "rms_px_4_63" in r:
                 lost = r["loss_4px"]
@@ -440,19 +474,22 @@ def kept_steps(name: str) -> tuple[set[int], set[int]]:
     return ck, {s for r, s in map(paths.parse_label, io.list_runs("VAL", "jepa_latent")) if r == name}
 
 
-def score_runs(expected: list[str], allow_missing: bool) -> list[dict]:
-    """A table row per (run, kept step). Refuses unfinished or unscored runs, so a crash can't silently decide the choice."""
+def score_runs(expected: list[str], allow_missing: bool) -> tuple[list[dict], list[str]]:
+    """A table row per (run, kept step), and what is missing. Refuses unfinished or unscored runs, so a crash can't silently decide the
+    choice. Rollouts without a checkpoint belong to a deleted model and don't count."""
     rows, problems = [], []
     for name in expected:
         ck, scored = kept_steps(name)
         if not (paths.run_dir(name) / "DONE").exists():
             problems.append(f"{name}: training isn't finished (no DONE file)")
             continue
-        if not scored or ck - scored:
-            problems.append(f"{name}: no VAL rollouts for step(s) {sorted(ck - scored) or 'any'}")
-        for step in sorted(scored):
+        if not ck or ck - scored:
+            problems.append(f"{name}: no VAL rollouts for step(s) {sorted(ck - scored)}" if ck else f"{name}: no kept checkpoint")
+        if scored - ck:
+            print(f"[select] ignored: {name} has VAL rollouts of step(s) {sorted(scored - ck)}, but no such checkpoint", flush=True)
+        for step in sorted(scored & ck):
             print(f"[select] {name} step {step}", flush=True)
-            rows.append({"run": name, "step": step, "last_kept": step == max(ck | scored), **val_scores(paths.run_label(name, step)),
+            rows.append({"run": name, "step": step, "last_kept": step == max(ck), **val_scores(paths.run_label(name, step)),
                          **probe_gates(name, step)})
     for p in problems:
         print(f"[select] MISSING {p}", flush=True)
@@ -460,7 +497,7 @@ def score_runs(expected: list[str], allow_missing: bool) -> list[dict]:
         raise SystemExit("refusing to choose with missing runs; finish them, or pass --allow-missing to choose among the rest")
     if not rows:
         raise SystemExit("no validation rollouts to choose from")
-    return rows
+    return rows, problems
 
 
 def pick(options: list[tuple], key) -> tuple[tuple, list]:
@@ -472,8 +509,8 @@ def pick(options: list[tuple], key) -> tuple[tuple, list]:
 
 def select_sweep(allow_missing: bool) -> dict:
     expected = [f"sweep_p{p}_l{w}" for p in SWEEP_PATCHES for w in SWEEP_WEIGHTS]
-    extra = sorted({paths.parse_label(l)[0] for l in io.list_runs("VAL", "jepa_latent") if l.startswith("sweep_")} - set(expected))
-    rows = score_runs(expected + extra, allow_missing)
+    extra = sorted({p.name for p in paths.run_dir("x").parent.glob("sweep_*")} - set(expected))      # unfinished ones too
+    rows, problems = score_runs(expected + extra, allow_missing)
     for r in rows:
         m = re.fullmatch(r"sweep_p(\d+)_l([\d.]+)", r["run"])
         r |= {"patch": int(m[1]), "sigreg_weight": float(m[2])}
@@ -481,17 +518,19 @@ def select_sweep(allow_missing: bool) -> dict:
     options = [(r["skill"], r) for r in rows if r["last_kept"]]
     if not options:
         raise SystemExit("no run has validation rollouts at its last kept step")
+    if len({r["step"] for _, r in options}) > 1:
+        raise SystemExit("refusing to compare sweep runs of different lengths: " + ", ".join(f"{r['run']} {r['step']}" for _, r in options))
     # A tie goes to the cheaper patch size (8), then to the weight closest to LeWM's default (the smaller one)
     (best, row), tied = pick(options, key=lambda o: (-o[1]["patch"], o[1]["sigreg_weight"]))
     rest = [o[0] for o in options if o[1] is not row]
     return {"patch": row["patch"], "sigreg_weight": row["sigreg_weight"], "run": row["run"], "score": best,
             "margin_to_second": best - max(rest) if rest else None, "ties": [r["run"] for _, r in tied] if len(tied) > 1 else [],
-            "missing": sorted(set(expected) - {r["run"] for r in rows}),
+            "missing": sorted(set(expected + extra) - {r["run"] for _, r in options}), "problems": problems,
             "rule": "calibrated player skill, steps 4-63 of VAL, mean of the two policies, at each run's last kept step", "table": rows}
 
 
-def select_final(allow_missing: bool) -> dict:
-    rows = score_runs(list(FINAL_RUNS), allow_missing)
+def select_final(allow_missing: bool, wanted: list[str]) -> dict:
+    rows, problems = score_runs(sorted(set(wanted)), allow_missing)
     runs = sorted({r["run"] for r in rows})
     by = {s: {r["run"]: r["skill"] for r in rows if r["step"] == s} for s in {r["step"] for r in rows}}
     common = [(float(np.mean([v[k] for k in runs])), s) for s, v in by.items() if len(v) == len(runs)]
@@ -499,12 +538,15 @@ def select_final(allow_missing: bool) -> dict:
         raise SystemExit(f"no step was scored for all of {runs}")
     (best, step), tied = pick(common, key=lambda o: o[1])          # a tie goes to the earlier step
     return {"step": step, "runs": runs, "score": best, "mean_skill_by_step": {s: v for v, s in sorted(common, key=lambda o: o[1])},
-            "ties": sorted(s for _, s in tied) if len(tied) > 1 else [], "missing": sorted(set(FINAL_RUNS) - set(runs)),
+            "ties": sorted(s for _, s in tied) if len(tied) > 1 else [], "missing": sorted((set(FINAL_RUNS) | set(wanted)) - set(runs)),
+            "problems": problems,
             "rule": "calibrated player skill, steps 4-63 of VAL, mean of the two policies and the seeds; one step for all", "table": rows}
 
 
-def run_select(stage: str, allow_missing: bool) -> dict:
-    out = select_sweep(allow_missing) if stage == "sweep" else select_final(allow_missing)
+def run_select(stage: str, allow_missing: bool, wanted: list[str]) -> dict:
+    out = select_sweep(allow_missing) if stage == "sweep" else select_final(allow_missing, wanted)
+    if out["score"] <= 0:
+        out["warning"] = "even the best choice doesn't beat the average guess"
     f = paths.results() / ("selection_sweep.json" if stage == "sweep" else "selection.json")
     old = io.read_json(f)["step"] if stage == "final" and f.exists() else out.get("step")
     if old != out.get("step") and any(io.list_runs(s, "jepa_latent") for s in SETS):
@@ -515,8 +557,8 @@ def run_select(stage: str, allow_missing: bool) -> dict:
               f"(agent {r['skill_agent']:+.3f}, random {r['skill_random']:+.3f}); "
               f"steps 4-13: {'beats' if r['beats_average_4_13'] else 'does NOT beat'} the average guess (p = {r['p_4_13']:.2g}); "
               f"{r['gates_note']}")
-    if out["score"] <= 0:
-        print("  WARNING: even the best choice doesn't beat the average guess")
+    if "warning" in out:
+        print(f"  WARNING: {out['warning']}")
     if out["ties"]:
         print(f"  tie between {out['ties']}")
     print("chosen: " + (f"patch {out['patch']}, SIGReg weight {out['sigreg_weight']:g}" if stage == "sweep" else f"step {out['step']} for {out['runs']}"))
@@ -530,6 +572,7 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("select", help="choose patch and SIGReg weight (sweep) or the step (final) on validation rollouts")
     s.add_argument("--stage", choices=("sweep", "final"), required=True)
     s.add_argument("--allow-missing", action="store_true", help="choose among the finished runs only; the missing ones are recorded")
+    s.add_argument("--runs", nargs="+", default=list(FINAL_RUNS), help="final stage: the runs to choose for (default: all three seeds)")
     h = sub.add_parser("h1", help="score P20 and R20")
     add_eval_args(h)
     s.add_argument("--force", action="store_true")
@@ -541,7 +584,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "h1":
         print_h1(run_h1(a.n, not a.no_p1_check))
     else:
-        run_select(a.stage, a.allow_missing)
+        run_select(a.stage, a.allow_missing, a.runs)
     return 0
 
 

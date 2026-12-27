@@ -1,6 +1,6 @@
 # JEPA pilot: implementation plan
 
-**Status:** approved December 26, 2026, and built. Nothing has been trained yet. Section 12 lists what was fixed or changed while building, before any model was trained.
+**Status:** approved December 26, 2026, and built. Nothing has been trained yet. Section 12 lists what was fixed or changed while building and reviewing, before any model was trained.
 Compute: Stanford FarmShare (Slurm) only.
 
 **Question.** Does a world model that predicts in latent space keep track of the Boxing player longer than DIAMOND? When its
@@ -54,7 +54,7 @@ per rollout, the gap is larger: −1.0 low, −2.1 mid, −1.9 high over the las
 |---|---|---|
 | **H1** | The JEPA tracks the player better than DIAMOND | Its calibrated error is significantly lower than DIAMOND's **and** the average-position guess's |
 | **H2** | Decoded JEPA rollouts keep more high-band power than DIAMOND's | The high-band level is significantly higher, **and** the predicted player still moves |
-| **H3** (added) | Feeding pixels back is enough to cause decay in this JEPA | The *same* JEPA does worse with pixel feedback than with latent feedback, and worse than with equally large random noise |
+| **H3** (added) | Feeding pixels back is enough to cause decay in this JEPA | The *same* JEPA does worse with pixel feedback than with latent feedback, and worse than with equally large errors from another sequence |
 
 **Why add H3.** JEPA and DIAMOND also differ in loss, architecture, randomness and training data, so H1 and H2 can't say *why* they differ. H3
 changes only the feedback path and needs no extra training. It uses four rollouts of the same model:
@@ -64,9 +64,10 @@ changes only the feedback path and needs no extra training. It uses four rollout
 | Latent | Nothing: the normal JEPA |
 | Pixel feedback | Decode, then re-encode, every step |
 | One round trip | Decode and re-encode the context once |
-| Matched noise | Add random latent noise as large as the round-trip error |
+| Matched noise | Add an error of the same size at every step, taken from another sequence's round trips |
 
-Worse than latent *and* noise means the pixels matter. Worse than latent only means any repeated error would do it. H3 says nothing direct about DIAMOND.
+Worse than latent *and* noise means that this picture's own round-trip error does more harm than an equally large, equally persistent one that doesn't belong to it.
+Worse than latent only means any repeated error would do it. H3 says nothing direct about DIAMOND.
 
 ## 3. Measuring "the player is lost" (H1)
 
@@ -94,6 +95,7 @@ signed-rank tests over 20 sequences). Average the *errors* of the 3 seeds, never
 | DIAMOND only | Both have lost the player |
 | The average guess only | The JEPA tracks, but isn't shown to track better than DIAMOND |
 | Neither | H1 not supported. This isn't proof that they are equal |
+| Significantly *worse* than either | Added to the sentence: this contradicts H1 |
 
 **How long?** Plot the skill, `1 − (model error² / average-guess error²)`, in 10-step windows. The tracking horizon is the first step where it drops
 below 0.2, with a bootstrap interval. The test above says whether a difference is reliable.
@@ -133,9 +135,10 @@ Subtracting raw power would not cancel a filter.
 **Primary score:** the mean high-band score over steps 4–499 per rollout, JEPA against DIAMOND on the same ruler (Wilcoxon, P20).
 
 **Conditions for any claim:**
-1. Decoded real frames keep at least 25% of the high-band power. The brief asked only for the low and mid bands, but the claim is about the high band.
+1. Decoded real frames keep at least 25% of the high-band power, in the right places (section 12). The brief asked only for the low and mid bands, but the claim is about the high band.
 2. DIAMOND's known fade still shows after passing through `E` and `D`. If not, this ruler can't see fading.
-3. The JEPA's predicted player position varies over time at least half as much as the real one.
+3. The JEPA's predicted player keeps moving: inside 50-step windows, its position varies at least half as much as the real one, in both halves of the rollout.
+4. The JEPA's rollouts don't gain high-band power over the decoded real frames. Extra texture isn't detail.
 
 If any fails, the result is "not testable", not "supported".
 
@@ -339,7 +342,7 @@ independent review looks for errors in alignment, leakage and statistics. The GP
 | Dec 26 | Approve plan, first FarmShare session (job 00), w0 | Limits known, environment builds on FarmShare | Adjust Slurm defaults |
 | Dec 27 | w1–w5, integration, jobs 01–03 | P20 verified 20/20; 100k steps collected; resume works | Fix before any training |
 | Dec 28 | Job 04, then submit 05 overnight | Effective rank well above 1. Player probe on real agent episodes: error ≤ 1.5 px and R² ≥ 0.8. Validation rollouts beat the average guess at steps 4–13 | Collapse: raise the SIGReg weight. Probe: report a small MLP probe beside the linear one, as in the brief. Rollout: 2-step loss, below |
-| Dec 29–30 | Job 05 finishes, job 06 | 3 seeds done and the choice committed. Section 4's decoder conditions hold | Continue with 1 seed and say so. Decoder: report latent results only |
+| Dec 29–30 | Job 05 finishes, job 06 | 3 seeds done and the choice committed. Section 4's decoder conditions hold | Continue with fewer seeds and say so (README, "If something stops"). Decoder: report latent results only |
 | Dec 31 | Job 07 | All arms scored on P20 and R20 | Cut to 10 rollouts each |
 | Jan 1 | Figure, GIF | Numbers traced to `results/` files | Drop the GIF |
 | Jan 2 | Note, README, go or no-go | – | – |
@@ -372,15 +375,20 @@ The brief's probe target was R² ≥ 0.8 alone. That can pass with an error near
 
 ## 12. Fixed while building, before any training
 
-These settle points the plan left open, or close a hole found in testing. All were set before a JEPA had been trained, so no result could influence them.
+These settle points the plan left open, or close a hole found in testing or in the independent review. All were set before a JEPA had been trained, so no result could influence them.
 
 | Topic | Rule | Why |
 |---|---|---|
-| H2, condition 1 | Decoded real frames must keep 25% of the high-band power **and** correlate at least 0.5 with the real frames in that band | An untrained decoder draws noise, which passed the power rule with a correlation of 0. A small decoder trained on real frames reached 0.86 |
+| H2, condition 1 | Decoded real frames must keep 25% of the high-band power **and** correlate at least 0.3 with the real frames in that band, after subtracting the median frame from both | A picture of noise passes the power rule. Without the subtraction, the static ring alone correlates 0.84. With it, on real frames: noise 0.00, an unrelated game 0.03, a mild blur 0.63. A sprite shifted by 0.5 px gives 0.68, by 1 px about 0 |
 | H2, condition 2, "still shows" | DIAMOND's high-band score over the last 50 steps, through `E` and `D`, is significantly below 0 and at least 25% of the raw log10 fade | The plan gave no number |
+| H2, condition 3, "still moves" | Variance of the position inside 50-step windows, predicted over real: median window per half of the rollout, and the lower half must reach 0.5 | One variance over the whole rollout counts a single jump as motion: a model that stood still from step 40 passed on P20. This rule gives 0.00 for that, 0.89 for an unrelated game. Standing still only from about step 400 on still passes |
+| H2, condition 4 (new) | No seed may have significantly more high-band power than the decoded real frames (over 0.1 log10; whole rollout or last 50 steps) | A model whose pictures dissolve into texture would have "supported" H2 |
 | H2, all conditions | They must hold for each seed's own decoder and rollouts | One bad seed makes H2 "not testable" |
 | H1 and H3, one p-value per set | The larger of the two; 1 if either difference points the wrong way | Otherwise a significant *loss* on one set would loosen Holm's threshold on the other |
-| DIAMOND's mean of 8 runs | It still carries 1/8 of their variance, which favours the JEPA. `h1.json` also has the test with that noise removed, and a win that doesn't survive it is flagged | Nearly the whole gap in a test with made-up data |
+| DIAMOND's mean of 8 runs | It still carries 1/8 of their variance, which favours the JEPA. So the JEPA must beat it with and without that noise, and the weaker result counts | In simulations where DIAMOND knew exactly as much as the JEPA, H1 came out "supported" in 10–97% of cases without this rule, and in 0–11% with it |
+| H3, matched noise | The added errors are another sequence's real round-trip errors, rescaled at every step | Real round-trip errors repeat from step to step (correlation 0.5–0.8). Independent noise averages out, so against it *any* repeated error looked harmful, even without pixels. The control still isn't exact: with extremely persistent errors it was wrong in 3 of 8 toy runs |
+| H3, spectral part | Not testable if the latent or noise rollouts gain high-band power | "Pixel is worse" could then come from their texture |
+| Rollouts of a retrained model | Training a run anew deletes its validation rollouts, and stops if the test sets were already scored | The old model's files would have been scored as the new one's |
 | Probe gate | Median distance ≤ 1.5 px and R² ≥ 0.8 on the worse axis | "Error" was not defined |
 | Effective rank gate | At least 10 of 192 | "Well above 1" was not a number |
 | Sweep choice | Validation skill at each run's last checkpoint; ties go to patch 8, then the smaller weight | |
@@ -390,4 +398,7 @@ These settle points the plan left open, or close a hole found in testing. All we
 **Two more limits for the note.**
 - Boxing has only 30 start states and is otherwise deterministic, so a new seed doesn't mean unseen frames. Of the P20 frames, 60% at steps 0–3 and 6.7% at steps 4–63 also occur in the
   training data; none do from step 64. For R20: 26%, 1.1% and none.
-- On P20 the average guess is already good early (about 2 px), so a single DIAMOND rollout has almost no calibrated skill from the start. R20 is the more informative set for H1.
+- On P20, DIAMOND's *pooled* skill is near 0 from the start, also for the mean of 8 runs. That isn't because it is lost everywhere: 4–5 of the 20 sequences go wrong early and dominate
+  the squared error, while in 17 of 20 it is far closer than the average guess over steps 4–13 (median error 0.1–0.2 px, against about 2 px). `h1.json` lists both numbers (`steps_4_13`); quote
+  them with the figure. R20 is the more informative set for H1.
+- DIAMOND's curve in the figure includes the sampling noise left in a mean of 8.

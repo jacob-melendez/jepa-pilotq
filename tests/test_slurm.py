@@ -68,6 +68,7 @@ while [ $# -gt 0 ]; do case $1 in -o) fmt=$2; shift ;; -*) ;; *) echo "bad argum
   l=${fmt//%A/$id}; l=${l//%P/$part}; l=${l//%j/$name}; l=${l//%T/PENDING}; echo "${l//%r/QOSMaxJobsPerUserLimit}"
 done < "$FAKE/queue"
 '''
+SACCT = '#!/bin/bash\n[ -f "$FAKE/sacct" ] && cat "$FAKE/sacct"\n'      # never the real one, which a login node has
 
 
 class Cluster:
@@ -84,7 +85,8 @@ class Cluster:
         (self.fake / "stage.py").write_text(STAGE)
         self.plan()
         for f, text in {self.work / "venv/bin/python": PYTHON.format(py=sys.executable), self.fake / "bin/sbatch": SBATCH,
-                        self.fake / "bin/scontrol": SCONTROL, self.fake / "bin/squeue": SQUEUE}.items():
+                        self.fake / "bin/scontrol": SCONTROL, self.fake / "bin/squeue": SQUEUE,
+                        self.fake / "bin/sacct": SACCT, self.fake / "bin/sacctmgr": "#!/bin/bash\nexit 1\n"}.items():
             f.write_text(text)
             f.chmod(0o755)
         keep = {k: v for k, v in os.environ.items() if not k.startswith(("SLURM", "JEPA", "SWEEP", "FINAL"))}
@@ -143,6 +145,21 @@ class Cluster:
                 d.mkdir(parents=True)
                 for i in range(20):
                     (d / f"s{i}_t0.npz").touch()
+
+    def trained(self, name, patch=4, weight=3.0, steps=60000, val=0, probes=True):
+        """A finished run with one kept checkpoint and `val` validation rollouts."""
+        d = self.work / "runs" / name
+        (d / "eval" / f"{steps:07d}").mkdir(parents=True)
+        (d / "config.json").write_text(json.dumps({"model": {"patch": patch}, "train": {"sigreg_weight": weight, "steps": steps}}))
+        for f in ("DONE", f"step_{steps:07d}.pt", *([f"eval/{steps:07d}/probes.json"] if probes else [])):
+            (d / f).touch()
+        self.rollouts("VAL", "jepa_latent", f"{name}@{steps:07d}", val)
+
+    def rollouts(self, set_name, arm, run, n):
+        d = self.work / "rollouts" / set_name / arm / run
+        d.mkdir(parents=True, exist_ok=True)
+        for i in range(n):
+            (d / f"s{i}_t0.npz").touch()
 
     def select(self, name="selection_sweep", **kw):
         (self.repo / "results" / f"{name}.json").write_text(json.dumps(kw or {"patch": 4, "sigreg_weight": 3.0, "table": []}))
@@ -408,7 +425,7 @@ def test_dry_run_final(cl):
         assert g[f"final_s{s}"] == ([], f"05_train.sbatch final_s{s} {s} 4 3.0 60000")
         assert g[f"jepa-06a-final_s{s}"] == ([f"final_s{s}"], f"06a_validate.sbatch final_s{s}")
         assert g[f"jepa-06c-final_s{s}"] == (["jepa-06b-select"], f"06c_rollouts.sbatch final_s{s}")
-    assert g["jepa-06b-select"][0] == [f"jepa-06a-final_s{s}" for s in S]
+    assert g["jepa-06b-select"] == ([f"jepa-06a-final_s{s}" for s in S], "06b_select.sbatch --runs final_s0 final_s1 final_s2")
     assert g["jepa-07-analysis"][0] == [f"jepa-06c-final_s{s}" for s in S]
 
 
@@ -466,6 +483,74 @@ def test_refusals_come_before_any_submission(cl):
     refused("setup_farmshare.sh", "data")
 
 
+def test_fewer_seeds_reach_the_selection(cl):
+    cl.select(), cl.make_diamond()
+    g = graph(cl.submit("final", "--dry-run", FINAL_SEEDS="0 1", SELECT_ARGS="--allow-missing").stdout)
+    assert g["jepa-06b-select"] == (["jepa-06a-final_s0", "jepa-06a-final_s1"], "06b_select.sbatch --runs final_s0 final_s1 --allow-missing")
+    assert g["jepa-07-analysis"][0] == ["jepa-06c-final_s0", "jepa-06c-final_s1"]
+
+
+def test_finished_gpu_jobs_are_not_queued_again(cl):
+    cl.select(), cl.make_diamond(), cl.rollouts("VAL", "real", "real", 5)
+    names = lambda: set(graph(cl.submit("final", "--dry-run").stdout))
+    late = {"jepa-06b-select", *(f"jepa-06c-final_s{s}" for s in range(3)), "jepa-07-analysis"}
+    for s in range(3):
+        cl.trained(f"final_s{s}", val=5 if s else 4)               # seed 0 lacks one validation rollout
+    assert names() == late | {"jepa-06a-final_s0"}
+    cl.rollouts("VAL", "jepa_latent", "final_s0@0060000", 5)
+    assert names() == late
+    cl.select("selection", step=60000, runs=[f"final_s{s}" for s in range(3)])
+    seven = ("jepa_real", "jepa_latent", "jepa_pixel", "jepa_oncetrip", "jepa_noise", "ruler_frozen", "ruler_average")
+    for s in range(3):
+        (cl.work / f"runs/final_s{s}/eval/0060000/decoder.json").touch()
+        for name, dia in (("P20", ["orig"]), ("R20", [])):
+            for arm in seven:
+                cl.rollouts(name, arm, f"final_s{s}@0060000", 20)
+            for r in dia + [f"r{k}" for k in range(8)]:
+                cl.rollouts(name, "diamond_ruler", f"final_s{s}@0060000+{r}", 20)
+    r = cl.submit("final", "--dry-run")
+    assert set(graph(r.stdout)) == {"jepa-06b-select", "jepa-07-analysis"} and "finished   jepa-06c-final_s2" in r.stdout
+    (cl.work / "rollouts/R20/jepa_noise/final_s1@0060000/s3_t0.npz").unlink()
+    assert names() == {"jepa-06b-select", "jepa-06c-final_s1", "jepa-07-analysis"}
+
+
+def test_other_settings_than_the_existing_runs_are_refused_at_submission(cl):
+    def refused(text, *args, **env):
+        r = cl.submit(*args, **env)
+        assert r.returncode != 0 and text in r.stderr and not cl.lines("sbatch"), (r.stdout, r.stderr)
+    cl.select(), cl.make_diamond(), cl.make_dataset()
+    cl.trained("final_s0", steps=30000)
+    refused("final_s0 exists with other settings", "final")
+    assert cl.submit("final", "--dry-run", FINAL_STEPS="30000").returncode == 0
+    cl.trained("sweep_p8_l3", 8, 3.0, 10000)
+    refused("another length", "sweep", SWEEP_PATCHES="8", SWEEP_WEIGHTS="30")
+    r = cl.submit("sweep", "--dry-run", SWEEP_STEPS="10000")
+    assert r.returncode == 0 and len(graph(r.stdout)) == 7          # trained, but not validated yet, so its job still has work to do
+    cl.select(patch=8, sigreg_weight=3.0, score=-0.01, table=[])
+    refused("no sweep run beats the average guess", "final", FINAL_SEEDS="1")
+    assert cl.submit("final", "--dry-run", FINAL_SEEDS="1", FINAL_ANYWAY="1").returncode == 0
+
+
+def test_a_queued_selection_never_misses_an_extra_run(cl):
+    cl.make_dataset()
+    (cl.fake / "queue").write_text("55 gpu sweep_p8_l3\n60 normal jepa-04b-select\n")
+    r = cl.submit("sweep", SWEEP_PATCHES="8", SWEEP_WEIGHTS="30")
+    assert r.returncode == 1 and "scancel --name=jepa-04b-select" in r.stderr and not cl.lines("sbatch")
+    (cl.fake / "queue").write_text("55 gpu sweep_p8_l3\n")
+    r = cl.submit("sweep", SWEEP_PATCHES="8", SWEEP_WEIGHTS="30")
+    assert "WARNING    sweep_p4_l100" in r.stdout and "WARNING    sweep_p8_l3 " not in r.stdout
+    assert set(re.search(r"afterok:(\S+)", cl.lines("sbatch")[-1])[1].split(":")) == {"55", "101"}
+
+
+def test_probe_answers_the_requeue_question_even_if_pytorch_is_slow(cl):
+    (cl.work / "venv/bin/python").write_text('#!/bin/bash\ntouch "$FAKE/ready"; sleep 1; echo "SPEED slow"\n')
+    for f in ("nvidia-smi", "curl"):
+        (cl.fake / "bin" / f).write_text("#!/bin/bash\n"), (cl.fake / "bin" / f).chmod(0o755)
+    (cl.fake / "bin/sleep").write_text('#!/bin/bash\n[ "$1" -lt 60 ] && exec /bin/sleep "$1"\nexit 0\n'), (cl.fake / "bin/sleep").chmod(0o755)
+    rc, out = cl.job("00_probe.sbatch", sig=signal.SIGUSR1)
+    assert "SPEED slow" in out and "requeue rc=0" in out and cl.lines("scontrol") == ["requeue 7"], out
+
+
 def test_a_refusal_by_slurm_stops_the_submission(cl):
     r = cl.submit("data", FAKE_SBATCH_FAILS_AT="2")
     assert r.returncode == 1 and "refused jepa-02-diamond" in r.stderr and len(cl.lines("sbatch")) == 2
@@ -493,7 +578,10 @@ def test_status_reports_and_hides_personal_details(tmp_path):
     out = status(cl, **home)                                       # nothing exists yet
     assert "missing boxing.h5" in out and "no accounting" in out and "missing h1.json" in out
 
-    cl.make_dataset(), cl.make_diamond(), cl.select()
+    cl.make_dataset(), cl.make_diamond()
+    row = {"step": 20000, "skill": 0.31234, "skill_agent": 0.2, "skill_random": 0.4, "beats_average_4_13": False, "p_4_13": 0.21, "gates_note": "rank 5 LOW"}
+    cl.select(patch=4, sigreg_weight=3.0, warning="nothing works", table=[{"run": f"sweep_{i}", **row} for i in range(14)])
+    (cl.fake / "sacct").write_text("7|final_s0|COMPLETED|00:10:00|0:0|gpu01\n8|other|FAILED|00:10:00|1:0|gpu01\n")
     (cl.fake / "queue").write_text("55 gpu sweep_p8_l3\n77 normal other\n")
     run = cl.work / "runs" / "sweep_p8_l3"
     (run / "eval/0010000").mkdir(parents=True)
@@ -515,6 +603,8 @@ def test_status_reports_and_hides_personal_details(tmp_path):
         f"Traceback (most recent call last):\nFileNotFoundError: {cl.work}/x /home/users/jdoe/y jdoe@stanford.edu for jdoe\n")
     out = status(cl, **home)
     assert "55 sweep_p8_l3 PENDING" in out and "QOSMaxJobsPerUserLimit" in out and "77 other" not in out
+    assert "7 final_s0 COMPLETED" in out and "8 other" not in out and "no accounting" not in out
+    assert "sweep_13 step 20000: skill 0.312, beats the average guess at steps 4-13: False (p 0.21); rank 5 LOW" in out and "nothing works" in out
     assert "P20/diamond: r0 20, r1 20" in out and "VAL/jepa_latent: sweep_p8_l3 6(2 ckpt)" in out
     assert "sweep_p8_l3: DONE, 2 kept checkpoints" in out and "1 probes, 0 decoders" in out
     assert "log.csv: step=100 pred=0.5 sigreg=1.5" in out
@@ -529,6 +619,7 @@ import csv, json, os, signal, sys, time
 from pathlib import Path
 import torch
 a = sys.argv
+if a[1] != "jepa_pilot.train" or "smoke_eval" in a: sys.exit(a[1] == os.environ.get("BREAKS"))
 run = Path(os.environ["JEPA_WORK"]) / "runs" / a[a.index("--run") + 1]
 run.mkdir(parents=True, exist_ok=True)
 last, log, stop = run / "last.pt", run / "log.csv", []
@@ -554,5 +645,8 @@ def test_smoke_job_measures_speed_and_proves_the_resume(cl):
     assert len(speeds) == 2 and all(250 < s < 550 for s in speeds), out        # 2 ms per step plus overhead
     hours = float(re.search(r"04 sweep \S+ h per run .*? ([\d.]+) h for 3 seeds", out)[1])
     assert abs(hours - 3 * 60000 / speeds[0] / 3600) < 0.06
+    assert [x for x in re.findall(r"SMOKE \d+ s: (\S+)", out)] == [f"jepa_pilot.{m}" for m in ("train", "probes", "rollout", "decoder")]
+    rc, out = cl.job("03_smoke.sbatch", "20000", "60000", SMOKE_SECONDS="6", BREAKS="jepa_pilot.decoder")
+    assert rc == 1 and "failed: python -m jepa_pilot.decoder" in out and "SMOKE_OK" not in out, out
     rc, out = cl.job("03_smoke.sbatch", "20000", "60000", SMOKE_SECONDS="6", FORGETS="1")   # restarts from step 0 without an error
     assert rc == 1 and "resume failed" in out, out
