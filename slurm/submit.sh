@@ -5,6 +5,8 @@
 #   data     01 (P20, dataset, baseline, R20), then 02 (DIAMOND) and 03 (smoke test on a GPU)
 #   sweep    04: one GPU job per patch size and SIGReg weight, then 04b (selection)
 #   final    05 (training), 06a (validation), 06b (selection), 06c (test sets), 07 (analysis)
+#   all      03 to 07 in one job, so that you wait for a GPU only once. It goes to every queue that has GPUs: the first to start does
+#            the work, later ones help. Use it instead of 03, sweep and final
 #   00 01 02 03 04 04b 05 06a 06b 06c 07    one piece; it waits for the pieces before it if they are queued
 #
 #   --chain N    N jobs with the same name, each continuing the one before. Only needed if the probe says REQUEUE_REFUSED
@@ -19,12 +21,6 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source slurm/common.sh paths
 
-steps_in() { sed -nE 's/^steps *= *([0-9][0-9_]*) *(#.*)?$/\1/p' "$1" | tr -d _; }   # TOML allows 20_000; anything else gives nothing
-SWEEP_PATCHES=${SWEEP_PATCHES:-8 4}
-SWEEP_WEIGHTS=${SWEEP_WEIGHTS:-0.09 3 100}
-SWEEP_STEPS=${SWEEP_STEPS:-$(steps_in configs/sweep.toml)}
-FINAL_SEEDS=${FINAL_SEEDS:-0 1 2}
-FINAL_STEPS=${FINAL_STEPS:-$(steps_in configs/final.toml)}
 MAX_GPU_QUEUED=32   # FarmShare's limit per user; 4 run at once
 
 usage() { sed -n '2,/^# Finished/{s/^# \{0,1\}//;p}' slurm/submit.sh; exit "${1:-0}"; }
@@ -66,8 +62,8 @@ elif [ -z "$DRY" ]; then
 fi
 
 # submit <job name> <script> "<job names it waits for>" [script arguments]
-# With COUNTING set it only counts GPU jobs, so that every refusal comes before the first submission.
-COUNTING="" NEW_GPU=0
+# EXTRA holds more sbatch options. With COUNTING set it only counts GPU jobs, so that every refusal comes before the first submission.
+COUNTING="" NEW_GPU=0 EXTRA=()
 submit() {
   local name=$1 script=$2 after=$3 links=1 dep="" i n d id cmd
   shift 3
@@ -83,7 +79,7 @@ submit() {
   for n in $after; do if [ -n "${IDS[$n]:-}" ]; then dep+=":${IDS[$n]}"; fi; done
   dep=${dep:+afterok$dep}
   for ((i = 1; i <= links; i++)); do
-    cmd=(sbatch --parsable --job-name="$name")
+    cmd=(sbatch --parsable --job-name="$name" "${EXTRA[@]}")
     case $script in 06b_*|07_*) cmd+=(--comment="seeds $FINAL_SEEDS") ;; esac   # read back in seeds_match_queue
     d=$dep
     if [ "$links" -gt 1 ]; then d=${d:+$d,}singleton; cmd+=(--export="ALL,JEPA_CHAIN=$i/$links"); fi
@@ -182,7 +178,7 @@ j05() {
   local s sel=$RESULTS/selection_sweep.json patch weight good
   ! queued jepa-04b-select || die "a sweep selection (04b) is still queued or running, so the choice may change. Wait until it is done, then repeat this command."
   [ -f "$sel" ] || die "$STAGE needs $sel. Run first and wait for it:  bash slurm/submit.sh sweep"
-  read -r patch weight good < <("$WORK/venv/bin/python" -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s["patch"], s["sigreg_weight"], s.get("score", 1) > 0)' "$sel") ||
+  read -r patch weight good < <(sweep_choice) ||
     die "can't read patch and sigreg_weight from $sel"
   [ "$good" = True ] || [ "${FINAL_ANYWAY:-0}" = 1 ] ||
     die "no sweep run beats the average guess on validation, so final runs would most likely be wasted (PLAN section 9). To go on anyway: FINAL_ANYWAY=1"
@@ -225,7 +221,7 @@ seeds_match_queue() {   # jobs queued earlier wait for the seeds of that time. S
 }
 j06c() {
   local s n
-  n=$({ find "$WORK"/rollouts/{P20,R20}/diamond/r[0-7] -name 's*.npz' 2>/dev/null || true; } | wc -l)
+  n=$(count_diamond)
   [ "$n" -ge 320 ] || queued jepa-02-diamond ||
     die "$STAGE needs DIAMOND's rollouts (found $n of 320 files) and job 02 isn't queued. Run first:  bash slurm/submit.sh 02"
   for s in $FINAL_SEEDS; do
@@ -235,16 +231,40 @@ j06c() {
 }
 j07() { submit jepa-07-analysis 07_analysis.sbatch "jepa-02-diamond jepa-06b-select $(printf 'jepa-06c-final_s%s ' $FINAL_SEEDS)"; }
 
+jall() {
+  local n partition qos time
+  queued jepa-01-data || need_dataset
+  for n in "${!IDS[@]}"; do
+    case $n in
+      sweep_*|final_*|jepa-0[3-7]*) die "$n is queued already, and the worker would do the same work. First:  scancel --name=$n   When it has left the queue, repeat this command." ;;
+    esac
+  done
+  while read -r -u 3 n partition qos time; do      # not stdin, which sbatch could read
+    EXTRA=("--partition=$partition" "--qos=$qos" "--time=$time")
+    submit "jepa-worker-$n" worker.sbatch ""      # no dependency on 01, or Slurm would put it in line only after 01. It waits by itself
+  done 3<<< $'long normal long 2-00:00:00\ngpu gpu gpu 1-00:00:00\nnormal normal normal 1-00:00:00'
+  EXTRA=()
+}
+
 FROM_DATA=""
 case $STAGE in
   probe|00) PIECES="j00" ;;
   data) PIECES="j01 j02 j03"; FROM_DATA=1 ;;
   sweep) PIECES="j04 j04b" ;;
   final) PIECES="j05 j06a j06b j06c j07" ;;
+  all) PIECES="jall" ;;
   01|02|03|04|04b|05|06a|06b|06c|07) PIECES="j$STAGE" ;;
   *) die "unknown stage $STAGE (see --help)" ;;
 esac
 
+for n in long normal gpu; do
+  queued "jepa-worker-$n" || continue
+  case $STAGE in
+    probe|00|01|02|all) ;;
+    data) PIECES="j01 j02" ;;     # the worker does the smoke test
+    *) die "jepa-worker-$n is queued or running and does this stage. To go on without the workers, first:  for j in long normal gpu; do scancel --name=jepa-worker-\$j; done" ;;
+  esac
+done
 if [ "$PIECES" != j00 ]; then
   [ -x "$WORK/venv/bin/python" ] || die "no Python environment in $WORK. Run first:  bash setup_farmshare.sh"
 fi

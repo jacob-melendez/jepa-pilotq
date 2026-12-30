@@ -183,13 +183,16 @@ DATA = ["jepa_pilot.p1", "jepa_pilot.data collect --workers 8", "jepa_pilot.data
 
 # ------------------------------------------------------------------------------------------------ static checks
 def test_bash_syntax():
-    assert len(JOBS) == 11
+    assert len(JOBS) == 12
     for f in SCRIPTS:
         subprocess.run(["bash", "-n", f], check=True)
 
 
 def test_sbatch_headers():
+    assert "--partition=normal --qos=long --gres=gpu:1" in (REPO / "slurm/worker.sbatch").read_text()
     for f in JOBS:
+        if f.name == "worker.sbatch":
+            continue
         head = " ".join(re.findall(r"^#SBATCH (.*)", f.read_text(), re.M))
         for opt in ("--cpus-per-task=8", "--requeue", "--open-mode=append", "--output=logs/%x-%j.out", "--signal=B:USR1@"):
             assert opt in head, (f.name, opt)
@@ -639,6 +642,128 @@ def test_every_piece_can_be_submitted_alone(cl):
         r = cl.submit(stage, "--dry-run")
         assert r.returncode == 0 and len(graph(r.stdout)) == jobs, (stage, r.stderr)
         assert "--dependency" not in r.stdout
+
+
+# ------------------------------------------------------------------------------------------------ one job for everything
+@pytest.fixture
+def worker(cl):
+    """run(...) -> (exit code, output) of a worker job. The smoke test, which needs a real training, counts as done."""
+    cl.make_dataset(), cl.make_diamond(), cl.select()
+    cl.select("selection", step=60000, runs=[f"final_s{s}" for s in range(3)])
+    cl.tasks = cl.work / "tasks"
+    cl.tasks.mkdir()
+    (cl.tasks / "jepa-03-smoke.done").touch()
+    (cl.fake / "queue").write_text("7 normal jepa-worker-long\n8 normal jepa-worker-normal\n")
+    cl.run = lambda **kw: cl.job("worker.sbatch", JEPA_POLL="1", **kw)
+    cl.training = lambda **todo: (cl.fake / "plan.json").write_text(json.dumps({f"--run {k} --set": v for k, v in todo.items()}))
+    return cl
+
+
+def stages(cl) -> list[str]:
+    """The calls in short form: "train sweep_p8_l3", "rollout final_s0 P20", "tracking_eval sweep", ..."""
+    out = []
+    for c in cl.lines("calls"):
+        w = c.replace("jepa_pilot.", "").split()
+        keys = ("--run", "--stage", "--set") if w[0] == "rollout" else ("--run", "--stage")
+        out.append(" ".join([w[0], *(w[w.index(k) + 1] for k in keys if k in w)]))
+    return out
+
+
+SWEEPS = [f"sweep_p{p}_l{w}" for p in (8, 4) for w in ("0.09", "3", "100")]
+
+
+def test_one_worker_does_everything_in_order(worker):
+    rc, out = worker.run()
+    S = [f"final_s{s}" for s in range(3)]
+    want = [x for r in SWEEPS for x in (f"train {r}", f"probes {r}", f"rollout {r} VAL")] + ["tracking_eval sweep"] + [f"train {r}" for r in S] + \
+        [x for r in S for x in (f"probes {r}", f"rollout {r} VAL")] + ["tracking_eval final"] + \
+        [x for r in S for x in (f"decoder {r}", f"rollout {r} P20")] + ["tracking_eval", "spectral_eval", "figures"]
+    assert rc == 0 and "ALL DONE" in out and stages(worker) == want, out
+    calls = worker.lines("calls")
+    assert "jepa_pilot.train --config configs/final.toml --run final_s1 --set train.seed=1 model.patch=4 train.sigreg_weight=3.0 train.steps=60000" in calls
+    assert "jepa_pilot.tracking_eval select --stage final --force --runs final_s0 final_s1 final_s2" in calls
+    assert not list(worker.tasks.glob("*.owner")) and not list(worker.tasks.glob("*.mutex")) and not worker.lines("scontrol")
+    assert "RUN python -m jepa_pilot.decoder" in (worker.repo / "logs/jepa-06c-final_s2-7.out").read_text()
+    assert worker.run()[0] == 0 and worker.lines("calls") == calls             # a late worker finds nothing to do
+    assert "done: " in (out := status(worker)) and "jepa-07-analysis" in out
+
+
+def test_a_worker_saves_when_warned_and_continues(worker):
+    worker.training(sweep_p8_l3=["save"])
+    rc, out = worker.run(sig=signal.SIGUSR1)
+    assert rc == 85 and worker.lines("scontrol") == ["requeue 7"] and stages(worker)[-1] == "train sweep_p8_l3", out
+    assert not list(worker.tasks.glob("*.owner")) and not list(worker.tasks.glob("*.failed"))
+    n = len(worker.lines("calls"))
+    rc, out = worker.run()
+    assert rc == 0 and stages(worker)[n:][:2] == ["train sweep_p8_l3", "probes sweep_p8_l3"], out
+
+
+def test_a_failure_gets_a_second_try_and_then_the_rest_goes_on(worker):
+    worker.training(sweep_p8_l100=[1], sweep_p4_l3=[1, 1], final_s1=[3, 3])
+    rc, out = worker.run()
+    got = stages(worker)
+    assert rc == 0 and [got.count(f"train {r}") for r in ("sweep_p8_l100", "sweep_p4_l3", "final_s1", "final_s2")] == [2, 2, 2, 1], out
+    calls = worker.lines("calls")
+    assert "jepa_pilot.tracking_eval select --stage sweep --force --allow-missing" in calls
+    assert "jepa_pilot.tracking_eval select --stage final --force --runs final_s0 final_s2" in calls and "decoder final_s1" not in got
+    assert "failed: final_s1: " in status(worker) and "exit code 3" in status(worker)
+
+
+def test_a_worker_stops_where_the_plan_says_so(worker):
+    worker.select(patch=8, sigreg_weight=3.0, score=-0.01)
+    rc, out = worker.run()
+    assert rc == 1 and "beats the average guess" in out and "train final_s0" not in stages(worker), out
+    assert worker.run(FINAL_ANYWAY="1")[0] == 0
+
+
+def test_a_broken_smoke_test_does_not_waste_the_gpu(worker):
+    (worker.tasks / "jepa-03-smoke.done").unlink()
+    rc, out = worker.run()
+    assert rc == 0 and (worker.tasks / "jepa-03-smoke.failed").read_text().count("\n") == 2, out
+
+
+def test_two_workers_share_the_tasks(worker):
+    stage = worker.fake / "stage.py"
+    stage.write_text(stage.read_text().replace("act = 0\n", "act = 0\ntime.sleep(0.2)\n", 1))
+    ps = [worker.start("worker.sbatch", JEPA_POLL="1", SLURM_JOB_ID=i) for i in "78"]
+    outs = [p.communicate(timeout=100)[0] for p in ps]
+    assert [p.returncode for p in ps] == [0, 0], outs
+    got = stages(worker)
+    assert len(got) == len(set(got)) and all(o.count("TASK") > 6 for o in outs), outs
+    assert got.index("tracking_eval sweep") > max(got.index(f"rollout {r} VAL") for r in SWEEPS)
+    assert got[-3:] == ["tracking_eval", "spectral_eval", "figures"] and sum("gives its GPU back" in o for o in outs) == 1
+
+
+def test_a_task_is_taken_over_only_from_a_dead_worker(worker):
+    (worker.tasks / "sweep_p8_l0.09.owner").write_text("8\n")              # job 8 is running
+    p = worker.start("worker.sbatch", JEPA_POLL="1")
+    for _ in range(200):
+        if "train sweep_p4_l100" in stages(worker):
+            break
+        time.sleep(0.1)
+    time.sleep(2)
+    assert "train sweep_p8_l0.09" not in stages(worker) and "tracking_eval sweep" not in stages(worker) and p.poll() is None
+    (worker.fake / "queue").write_text("7 normal jepa-worker-long\n")
+    out = p.communicate(timeout=60)[0]
+    assert p.returncode == 0 and "waiting for the sweep runs of another worker" in out and stages(worker).count("train sweep_p8_l0.09") == 1, out
+
+
+def test_workers_go_to_every_queue_and_exclude_the_other_stages(cl):
+    assert "submit.sh data" in cl.submit("all").stderr
+    (cl.fake / "queue").write_text("5 normal jepa-01-data\n6 normal jepa-02-diamond\n")          # it waits for the data by itself
+    r = cl.submit("all")
+    a, b, c = cl.lines("sbatch")
+    assert r.returncode == 0 and a == "--parsable --job-name=jepa-worker-long --partition=normal --qos=long --time=2-00:00:00 slurm/worker.sbatch"
+    assert "--qos=normal" in c and "--partition=gpu --qos=gpu --time=1-00:00:00" in b
+    (cl.fake / "queue").write_text("7 normal jepa-worker-long\n")
+    cl.make_dataset(), cl.select(), cl.make_diamond()
+    for stage in ("sweep", "final", "03", "07"):
+        r = cl.submit(stage)
+        assert r.returncode == 1 and "jepa-worker-long is queued" in r.stderr
+    assert set(graph(cl.submit("data", "--dry-run").stdout)) == {"jepa-01-data", "jepa-02-diamond"}
+    (cl.fake / "queue").write_text("9 gpu jepa-03-smoke\n")
+    r = cl.submit("all")
+    assert r.returncode == 1 and "scancel --name=jepa-03-smoke" in r.stderr and len(cl.lines("sbatch")) == 3
 
 
 # ------------------------------------------------------------------------------------------------ status.sh
