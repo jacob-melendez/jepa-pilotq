@@ -1,0 +1,25 @@
+# LeWorldModel's defaults, with a 4-frame context. Other configs extend this one.
+[model]
+patch = 8
+enc_layers = 12
+pred_layers = 6
+proj_dim = 2048
+dropout = 0.1
+
+[train]
+steps = 60000
+batch = 128
+lr = 5e-5
+weight_decay = 1e-3
+clip = 1.0
+warmup_frac = 0.01
+sigreg_weight = 0.09
+seed = 0
+amp = "bf16"             # "bf16" or "none"
+
+[log]
+every = 50               # CSV rows
+probe_every = 2000       # collapse check
+save_minutes = 10.0      # resumable checkpoint
+keep = [0.5, 0.75, 1.0]  # fractions of training at which a checkpoint is kept for selection
+wandb = "offline"        # "offline" or "off"

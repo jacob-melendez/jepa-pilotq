@@ -1,0 +1,10 @@
+.venv/
+work/
+.work_path
+__pycache__/
+*.egg-info/
+*.pyc
+logs/*
+!logs/.gitkeep
+wandb/
+.pytest_cache/

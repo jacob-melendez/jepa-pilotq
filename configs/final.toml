@@ -1,0 +1,15 @@
+# Job 05: the final model, one run per seed: --run final_s0 --set train.seed=0
+# submit.sh passes the patch size and SIGReg weight chosen in results/selection_sweep.json.
+extends = "base.toml"
+
+[model]
+patch = 8                # default until the sweep has chosen
+
+[train]
+steps = 60000            # about 77 passes over 100k frames. Set again after the smoke test has measured the real speed
+sigreg_weight = 0.09     # default until the sweep has chosen
+
+[log]
+probe_every = 2000       # collapse check: 31 rows per run, step 0 included
+keep = [0.25, 0.5, 0.75, 1.0]   # steps 15000, 30000, 45000 and 60000. With 77 passes over the data the model may overfit, so validation
+                                # rollouts choose the step, one for all seeds
