@@ -10,6 +10,16 @@ say() { printf '== %(%m-%d %H:%M:%S)T %s\n' -1 "$*"; }
 WORK=${JEPA_WORK:-$(cat .work_path 2>/dev/null || echo "$PWD/work")}
 # shellcheck disable=SC2034  # used by the scripts that source this file
 RESULTS=${JEPA_RESULTS:-$PWD/results}
+
+# What is run: read by submit.sh and worker.sbatch
+steps_in() { sed -nE 's/^steps *= *([0-9][0-9_]*) *(#.*)?$/\1/p' "$1" | tr -d _; }   # TOML allows 20_000; anything else gives nothing
+SWEEP_PATCHES=${SWEEP_PATCHES:-8 4} SWEEP_WEIGHTS=${SWEEP_WEIGHTS:-0.09 3 100} FINAL_SEEDS=${FINAL_SEEDS:-0 1 2}
+SWEEP_STEPS=${SWEEP_STEPS:-$(steps_in configs/sweep.toml)} FINAL_STEPS=${FINAL_STEPS:-$(steps_in configs/final.toml)}
+sweep_choice() {   # "<patch> <weight> <does it beat the average guess: True or False>"
+  "$WORK/venv/bin/python" -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s["patch"], s["sigreg_weight"], s.get("score", 1) > 0)' \
+    "$RESULTS/selection_sweep.json"
+}
+count_diamond() { { find "$WORK"/rollouts/{P20,R20}/diamond/r[0-7] -name 's*.npz' 2>/dev/null || true; } | wc -l; }   # 320 when complete
 [ "$1" = paths ] && return 0
 
 # ---------------------------------------------------------------------------------------- environment
@@ -45,13 +55,8 @@ on_signal() {
 trap 'on_signal USR1' USR1
 trap 'on_signal TERM' TERM
 
-# run_resumable <command...>
-#   0         the command finished: return, so the script goes on to the next one
-#   85        it saved and needs another run: requeue this job and exit. Finished commands skip themselves after the restart
-#   other     a real failure: exit with that code, no requeue
-run_resumable() {
+run_once() {   # <command...>: run it, pass signals on, return its exit code; 85 if a signal that we passed on killed it
   local rc
-  [ -z "$STOP" ] || requeue_and_exit     # the signal came between two commands
   say "RUN $*"
   "$@" &
   CHILD=$!
@@ -67,6 +72,17 @@ run_resumable() {
   CHILD=""
   # Killed by the signal we passed on, before it could handle it (still importing, say). Files are written atomically, so just rerun.
   if [ -n "$STOP" ] && { [ $rc = 138 ] || [ $rc = 143 ]; }; then rc=85; fi
+  return $rc
+}
+
+# run_resumable <command...>
+#   0         the command finished: return, so the script goes on to the next one
+#   85        it saved and needs another run: requeue this job and exit. Finished commands skip themselves after the restart
+#   other     a real failure: exit with that code, no requeue
+run_resumable() {
+  local rc
+  [ -z "$STOP" ] || requeue_and_exit     # the signal came between two commands
+  run_once "$@"; rc=$?
   case $rc in
     0)  say "OK  $*" ;;
     85) requeue_and_exit ;;
@@ -79,7 +95,9 @@ requeue_and_exit() {
   local info same="submit the same stage again; it continues from what is saved"
   trap '' USR1 TERM     # nothing left to pass on, and bash (5.2) can fail with a syntax error when a trap runs while it parses $(...)
   say "saved, but not finished"
-  if [ -z "${SLURM_JOB_ID:-}" ]; then
+  if [ -n "${JEPA_TASK:-}" ]; then
+    echo "The worker job continues $JEPA_TASK later."
+  elif [ -z "${SLURM_JOB_ID:-}" ]; then
     echo "Not a Slurm job: run the same command again to continue."
   elif [ -n "${JEPA_CHAIN:-}" ]; then
     echo "Job $JEPA_CHAIN of a chain. The next one continues. If this was the last, $same."

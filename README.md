@@ -49,6 +49,15 @@ bash slurm/submit.sh sweep   # 6 short runs: patch size 8 or 4, SIGReg weight 0.
 bash slurm/submit.sh final   # 3 seeds, test-set rollouts, statistics and figures
 ```
 
+If GPU waits are long, use one job for everything after `data`, so that you wait only once:
+
+```bash
+bash slurm/submit.sh all     # instead of sweep and final; includes the smoke test
+```
+
+It is submitted to every queue that has GPUs. The first job to start does the work, and later ones share what is left. A failed task gets a
+second try, then the rest goes on without it. A job stops by itself if no sweep run beats the average guess.
+
 Check progress, results and errors with:
 
 ```bash
@@ -96,7 +105,9 @@ Wait until job `04b` has finished before starting the final stage.
   `SELECT_ARGS=--allow-missing bash slurm/submit.sh 04b`
 - **A final seed can't finish:** cancel it if it is still queued, then continue with the others:
   `FINAL_SEEDS="0 1" bash slurm/submit.sh final`
-- **Training a run again:** delete its folder in `runs/`, inside the folder for large files, and submit the stage again.
+- **Training a run again:** delete its folder in `runs/`, inside the folder for large files, and submit the stage again. After `all`, also
+  delete the files of that run and of every later step in `tasks/`.
+- **A task of `all` failed twice:** fix the cause, delete its `.failed` file in `tasks/`, and submit `all` again.
 
 Don't update the code while jobs are queued or running, because they use the files in the repository when they start.
 

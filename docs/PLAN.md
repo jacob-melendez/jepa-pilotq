@@ -238,6 +238,11 @@ jobs, so you wait in the queue once per decision: after 03, after 04, and at the
 
 **Getting results out.** `rsync` the `results/` folder (tables, figure, GIF, no weights) through `dtn.farmshare.stanford.edu` to your laptop and push from there.
 
+**Changed on December 30, before any training.** FarmShare's estimated wait for a new GPU job was 3–4 days, and each decision above would have cost one wait.
+So `submit.sh all` runs jobs 03 to 07 in one job of up to 2 days, submitted to the `gpu` partition and, for idle GPU nodes, to `normal`. Nothing in the
+statistics changes: the sweep and checkpoint choices follow the rules of section 5 without anyone looking at them first, and section 9's stop rule still
+applies. Training on CPU nodes was measured and dropped: 3.3 s per step at best (patch 8, 16 threads), about 55 hours per final run.
+
 ### Your first session
 
 Log in (password and Duo):

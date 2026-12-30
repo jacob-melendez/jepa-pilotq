@@ -31,6 +31,12 @@ report() {
     awk -F'|' -v o="$OURS" '$2 ~ o { split($3, s, " "); print $1, $2, s[1], $4, $5, $6 }' <<< "$out" | tail -30
   else echo "no accounting"; fi
 
+  if [ -d "$WORK/tasks" ]; then
+    echo "--- tasks of the worker jobs"
+    echo "done: $(cd "$WORK/tasks" && ls -tr | sed -n 's/\.done$//p' | paste -sd' ')"
+    for f in "$WORK"/tasks/*.owner; do [ ! -f "$f" ] || echo "running: $(basename "$f" .owner) in job $(cat "$f"), since $(date -r "$f" '+%m-%d %H:%M')"; done
+    for f in "$WORK"/tasks/*.failed; do [ ! -f "$f" ] || echo "failed: $(basename "$f" .failed): $(paste -sd';' "$f")"; done
+  fi
   echo "--- probe and smoke test (latest logs)"
   for name in jepa-00-probe jepa-03-smoke; do
     f=$(ls -t logs/$name-*.out 2>/dev/null | head -1)
