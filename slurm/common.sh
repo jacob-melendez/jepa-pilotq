@@ -58,7 +58,12 @@ run_resumable() {
   [ -z "$STOP" ] || { sleep 0.2; kill -"$STOP" "$CHILD" 2>/dev/null; }   # it came during the last two lines
   # Not a plain `wait`: a signal interrupts it, and bash (5.2) then sometimes loses the exit code. So wait only once it has ended.
   while kill -0 "$CHILD" 2>/dev/null; do sleep 0.2; done
-  wait "$CHILD"; rc=$?
+  # Even this short `wait` can be interrupted. It then returns 128 + the signal (USR1 138, TERM 143), so ask again: a command that was
+  # really killed by the signal gives the same answer every time.
+  for _ in {1..20}; do
+    wait "$CHILD"; rc=$?
+    [ $rc = 138 ] || [ $rc = 143 ] || break
+  done
   CHILD=""
   # Killed by the signal we passed on, before it could handle it (still importing, say). Files are written atomically, so just rerun.
   if [ -n "$STOP" ] && { [ $rc = 138 ] || [ $rc = 143 ]; }; then rc=85; fi

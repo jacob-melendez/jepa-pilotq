@@ -349,7 +349,7 @@ def test_exit_code_survives_a_storm_of_signals(cl):
             cl.wait_for("ready")
             while p.poll() is None:
                 p.send_signal(signal.SIGUSR1)
-                time.sleep(0.003)
+                time.sleep(0.0003)
             assert p.returncode == code, p.communicate()[0][-500:]
     assert cl.lines("scontrol") == ["requeue 7"] * 5
 
