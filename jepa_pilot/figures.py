@@ -133,8 +133,10 @@ def panel_bands(axes, h2: dict, df: pd.DataFrame) -> None:
         ax.set_ylabel("Error / chance level")
         heading(ax, title, keys)
         step_axis(ax, T, "Step" if arm != "jepa_latent" else None)
-    if not r["conditions"]["decoder_keeps_high_band"]["ok"]:
-        axes[0].text(0.99, 0.03, "decoder too blurry:\nhigh band not interpretable", transform=axes[0].transAxes, ha="right", fontsize=6, color=MUTED)
+    keeps = r["conditions"]["decoder_keeps_high_band"]
+    if not keeps["ok"]:                                                    # too little power is blur; enough power with a low correlation is misplaced
+        why = "is too blurry" if min(keeps["value"].values()) < keeps["minimum"] else "misplaces fine detail"
+        axes[0].text(0.99, 0.03, f"decoder {why}:\nhigh band not testable", transform=axes[0].transAxes, ha="right", fontsize=6, color=MUTED)
 
 
 def main_figure(h1: dict, h2: dict) -> None:

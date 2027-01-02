@@ -13,9 +13,33 @@ pilot trains it on the same game, gives it the same actions for 500 steps, and a
 | **H2** | Decoded to pixels, do its rollouts keep more high-frequency power than DIAMOND's, while the player still moves? |
 | **H3** | Does the same model get worse when its predictions are decoded and re-encoded at every step? |
 
-**Status:** the code is complete, but no model has been trained yet, so there are no results.
+The design, statistics and limits are in [docs/PLAN.md](docs/PLAN.md).
 
-The full design, statistics and limits are in [docs/PLAN.md](docs/PLAN.md).
+## Results
+
+**On Boxing with random actions, the JEPA tracks the player better than the average guess, but not better than DIAMOND. Whether it keeps more
+fine detail couldn't be tested.** The one-page note is [docs/NOTE.md](docs/NOTE.md) ([PDF](docs/NOTE.pdf)).
+
+| | Random actions (R20) | The earlier project's sequences (P20) |
+|---|---|---|
+| **H1** | Not supported. Better than the average guess in 20 of 20 sequences. Worse than DIAMOND in 15 of 20, but not significantly (p = 0.20) | Not supported. Not shown to beat either |
+| **H2** | Not testable. The decoder puts fine detail in the wrong places even on real frames, DIAMOND's known fade hardly shows through it, and one model's predicted player moves too little | Not testable, for the first two reasons |
+| **H3** | Not supported. Pixel feedback does harm, but not shown to be more than equally large errors from another sequence | Not supported |
+
+H1 and H3 use calibrated errors: each prediction is first shrunk towards the average position. Without that, the JEPA beats the average guess in
+13 of 20 R20 sequences, which isn't significant. "Not supported" doesn't mean the models are equal. One of the three trained models can't encode
+the player's vertical position, and none reached the planned probe accuracy.
+
+![Tracking skill, the 4 px rule, and band order](results/figure.png)
+
+*(a) Tracking skill over time, with 95% intervals. (b) P20: first step of 10 in a row with the player more than 4 px off. The average guess does
+best here, so this rule can't rank models. (c) P20: error of each frequency band relative to chance, for the decoded JEPA and for a control made of
+real frames with misplaced boxers. Dots are the median step where a rollout stays above half of chance, so they need not lie on the curves.*
+
+![Real game, DIAMOND and decoded JEPA side by side](results/rollout.gif)
+
+*P20 sequence 1016, the one with the median JEPA error, with the first of the three JEPA models. After four real frames, both models get only the
+actions.*
 
 ## Installation
 
@@ -39,6 +63,13 @@ JEPA_CPU=1 JEPA_WORK=$PWD/work bash setup_farmshare.sh
 
 The experiments run as Slurm jobs on Stanford's FarmShare cluster. On another cluster, change the partition, QOS and GPU settings in
 `slurm/*.sbatch`.
+
+`results/` holds the results of the run above, and some stages read their settings from there. For a run of your own, use another folder in every
+session, including for `status.sh`:
+
+```bash
+mkdir -p my-results && export JEPA_RESULTS=$PWD/my-results
+```
 
 Run the stages in this order, and wait for each one to finish before starting the next:
 
@@ -127,7 +158,7 @@ configs/             base, sweep, final and test settings
 slurm/               job scripts, submit.sh and status.sh
 docs/PLAN.md         design, statistics and limits
 docs/interfaces.md   file formats and commands
-results/             small tables and figures
+results/             tables, figure and GIF of the run described above
 tests/
 ```
 

@@ -1,6 +1,6 @@
 # JEPA pilot: implementation plan
 
-**Status:** approved December 26, 2026, and built. Nothing has been trained yet. Section 12 lists what was fixed or changed while building and reviewing, before any model was trained.
+**Status:** finished January 2, 2027; the results are in [NOTE.md](NOTE.md). The plan was approved on December 26, 2026. Section 12 lists what was fixed or changed while building and reviewing, before any model was trained.
 Compute: Stanford FarmShare (Slurm) only.
 
 **Question.** Does a world model that predicts in latent space keep track of the Boxing player longer than DIAMOND? When its
@@ -408,3 +408,15 @@ These settle points the plan left open, or close a hole found in testing or in t
   the squared error, while in 17 of 20 it is far closer than the average guess over steps 4–13 (median error 0.1–0.2 px, against about 2 px). `h1.json` lists both numbers (`steps_4_13`); quote
   them with the figure. R20 is the more informative set for H1.
 - DIAMOND's curve in the figure includes the sampling noise left in a mean of 8.
+
+## 13. After the results
+
+All three final models were trained and scored on December 30–31, 2026. The results are in [NOTE.md](NOTE.md). What didn't go as planned:
+
+| Planned | What happened |
+|---|---|
+| Probe gate: at most 1.5 px and R² ≥ 0.8 on the worse axis | Missed by every model. The final runs went ahead, and the MLP probe is reported beside the linear one, as section 9 says. The MLP misses 0.8 on the worse axis too (0.65, 0.65 and below 0 for the three seeds) |
+| Decoder conditions of section 4 | Missed on both sets, so H2 is "not testable" and the spectral claim is dropped. On R20 the third model's predicted player also moves too little (0.31 of the real variance, 0.5 required) |
+| The choice is committed before the test sets are scored | The worker job wrote `selection.json` before the test rollouts, by the fixed rule, but nobody committed it to git in between |
+
+P20 and R20 have now been seen. A follow-up that changes the model or the decoder needs new test sequences.
