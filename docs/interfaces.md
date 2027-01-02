@@ -98,7 +98,7 @@ Each one exits 0 only when its outputs are complete. **Exit code 85 means "saved
 | `python -m jepa_pilot.spectral_eval` | rollouts | `results/h2.json`, `results/spectral_*.csv` (also H3's spectral part) |
 | `python -m jepa_pilot.figures` | `results/`, rollouts | `results/figure.{png,pdf}`, `results/rollout.gif` |
 
-Every command takes `--force`. Tests and partial runs can use smaller sizes: see each command's `--help`.
+Every command takes `--force`. The committed files in `results/` count as finished, so for a run of your own set `$JEPA_RESULTS` to another folder. Tests and partial runs can use smaller sizes: see each command's `--help`.
 
 Without `--step`, probes and rollouts cover every kept checkpoint `step_*.pt`.
 

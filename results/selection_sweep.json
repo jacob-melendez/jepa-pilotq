@@ -1,0 +1,337 @@
+{
+  "patch": 4,
+  "sigreg_weight": 0.09,
+  "run": "sweep_p4_l0.09",
+  "score": 0.34777986985795634,
+  "margin_to_second": 0.07417202542490764,
+  "ties": [],
+  "missing": [],
+  "problems": [],
+  "rule": "calibrated player skill, steps 4-63 of VAL, mean of the two policies, at each run's last kept step",
+  "table": [
+    {
+      "run": "sweep_p8_l0.09",
+      "step": 10000,
+      "last_kept": false,
+      "skill": -0.01404502865547208,
+      "skill_agent": -0.011634314711497451,
+      "skill_4_13_agent": -0.00868364796947163,
+      "episodes_agent": 10,
+      "skill_random": -0.01645574259944671,
+      "skill_4_13_random": -0.012606178332454476,
+      "episodes_random": 10,
+      "beats_average_4_13": false,
+      "p_4_13": 0.33935546875,
+      "gates": {
+        "effective_rank": 43.32200228068072,
+        "player_r2": -0.40024070418150237,
+        "player_median_px_err": 3.2398455142974854,
+        "ok": {
+          "rank": true,
+          "r2": false,
+          "px": false
+        }
+      },
+      "gates_note": "rank 43 ok, player R2 -0.40 LOW, error 3.24 px HIGH",
+      "patch": 8,
+      "sigreg_weight": 0.09
+    },
+    {
+      "run": "sweep_p8_l0.09",
+      "step": 20000,
+      "last_kept": true,
+      "skill": -0.007602776206515727,
+      "skill_agent": -0.00022270386729883462,
+      "skill_4_13_agent": 0.0,
+      "episodes_agent": 10,
+      "skill_random": -0.014982848545732619,
+      "skill_4_13_random": -0.01246636776248966,
+      "episodes_random": 10,
+      "beats_average_4_13": false,
+      "p_4_13": 0.109375,
+      "gates": {
+        "effective_rank": 47.36073689431298,
+        "player_r2": -0.40658473270786333,
+        "player_median_px_err": 3.1795878410339355,
+        "ok": {
+          "rank": true,
+          "r2": false,
+          "px": false
+        }
+      },
+      "gates_note": "rank 47 ok, player R2 -0.41 LOW, error 3.18 px HIGH",
+      "patch": 8,
+      "sigreg_weight": 0.09
+    },
+    {
+      "run": "sweep_p8_l3",
+      "step": 10000,
+      "last_kept": false,
+      "skill": 0.19131882219322233,
+      "skill_agent": 0.13156485885775826,
+      "skill_4_13_agent": 0.4505802068720305,
+      "episodes_agent": 10,
+      "skill_random": 0.2510727855286864,
+      "skill_4_13_random": 0.6949777383018169,
+      "episodes_random": 10,
+      "beats_average_4_13": true,
+      "p_4_13": 1.9073486328125e-06,
+      "gates": {
+        "effective_rank": 73.21042461492623,
+        "player_r2": 0.3926907412063445,
+        "player_median_px_err": 1.8189687728881836,
+        "ok": {
+          "rank": true,
+          "r2": false,
+          "px": false
+        }
+      },
+      "gates_note": "rank 73 ok, player R2 0.39 LOW, error 1.82 px HIGH",
+      "patch": 8,
+      "sigreg_weight": 3.0
+    },
+    {
+      "run": "sweep_p8_l3",
+      "step": 20000,
+      "last_kept": true,
+      "skill": 0.2608109515748126,
+      "skill_agent": 0.1899308607143797,
+      "skill_4_13_agent": 0.5739956705064484,
+      "episodes_agent": 10,
+      "skill_random": 0.3316910424352455,
+      "skill_4_13_random": 0.70403979086887,
+      "episodes_random": 10,
+      "beats_average_4_13": true,
+      "p_4_13": 1.9073486328125e-06,
+      "gates": {
+        "effective_rank": 82.82713264765133,
+        "player_r2": 0.4524337926919283,
+        "player_median_px_err": 1.7732542753219604,
+        "ok": {
+          "rank": true,
+          "r2": false,
+          "px": false
+        }
+      },
+      "gates_note": "rank 83 ok, player R2 0.45 LOW, error 1.77 px HIGH",
+      "patch": 8,
+      "sigreg_weight": 3.0
+    },
+    {
+      "run": "sweep_p8_l100",
+      "step": 10000,
+      "last_kept": false,
+      "skill": 0.23189649306142623,
+      "skill_agent": 0.1888817446635046,
+      "skill_4_13_agent": 0.527134487810301,
+      "episodes_agent": 10,
+      "skill_random": 0.27491124145934787,
+      "skill_4_13_random": 0.7182446112836627,
+      "episodes_random": 10,
+      "beats_average_4_13": true,
+      "p_4_13": 1.9073486328125e-06,
+      "gates": {
+        "effective_rank": 76.5997535602115,
+        "player_r2": 0.3700095133773872,
+        "player_median_px_err": 2.0569651126861572,
+        "ok": {
+          "rank": true,
+          "r2": false,
+          "px": false
+        }
+      },
+      "gates_note": "rank 77 ok, player R2 0.37 LOW, error 2.06 px HIGH",
+      "patch": 8,
+      "sigreg_weight": 100.0
+    },
+    {
+      "run": "sweep_p8_l100",
+      "step": 20000,
+      "last_kept": true,
+      "skill": 0.2294238087583404,
+      "skill_agent": 0.18789501794197894,
+      "skill_4_13_agent": 0.5307184924395205,
+      "episodes_agent": 10,
+      "skill_random": 0.27095259957470186,
+      "skill_4_13_random": 0.7323232663507273,
+      "episodes_random": 10,
+      "beats_average_4_13": true,
+      "p_4_13": 1.9073486328125e-06,
+      "gates": {
+        "effective_rank": 86.60088718335902,
+        "player_r2": 0.4097927404031325,
+        "player_median_px_err": 1.948691487312317,
+        "ok": {
+          "rank": true,
+          "r2": false,
+          "px": false
+        }
+      },
+      "gates_note": "rank 87 ok, player R2 0.41 LOW, error 1.95 px HIGH",
+      "patch": 8,
+      "sigreg_weight": 100.0
+    },
+    {
+      "run": "sweep_p4_l0.09",
+      "step": 10000,
+      "last_kept": false,
+      "skill": 0.23249111344363388,
+      "skill_agent": 0.10725497490857894,
+      "skill_4_13_agent": 0.4271835851721343,
+      "episodes_agent": 10,
+      "skill_random": 0.3577272519786888,
+      "skill_4_13_random": 0.8132900090510842,
+      "episodes_random": 10,
+      "beats_average_4_13": true,
+      "p_4_13": 1.9073486328125e-06,
+      "gates": {
+        "effective_rank": 39.27333929438916,
+        "player_r2": 0.3463465349594256,
+        "player_median_px_err": 1.5405499935150146,
+        "ok": {
+          "rank": true,
+          "r2": false,
+          "px": false
+        }
+      },
+      "gates_note": "rank 39 ok, player R2 0.35 LOW, error 1.54 px HIGH",
+      "patch": 4,
+      "sigreg_weight": 0.09
+    },
+    {
+      "run": "sweep_p4_l0.09",
+      "step": 20000,
+      "last_kept": true,
+      "skill": 0.34777986985795634,
+      "skill_agent": 0.12735585253085502,
+      "skill_4_13_agent": 0.5192385568123803,
+      "episodes_agent": 10,
+      "skill_random": 0.5682038871850577,
+      "skill_4_13_random": 0.8474606008212119,
+      "episodes_random": 10,
+      "beats_average_4_13": true,
+      "p_4_13": 1.9073486328125e-06,
+      "gates": {
+        "effective_rank": 41.91984592558055,
+        "player_r2": 0.3070225951762444,
+        "player_median_px_err": 1.5728422403335571,
+        "ok": {
+          "rank": true,
+          "r2": false,
+          "px": false
+        }
+      },
+      "gates_note": "rank 42 ok, player R2 0.31 LOW, error 1.57 px HIGH",
+      "patch": 4,
+      "sigreg_weight": 0.09
+    },
+    {
+      "run": "sweep_p4_l3",
+      "step": 10000,
+      "last_kept": false,
+      "skill": 0.2270267018535616,
+      "skill_agent": 0.12526143309115279,
+      "skill_4_13_agent": 0.5285597531986409,
+      "episodes_agent": 10,
+      "skill_random": 0.32879197061597043,
+      "skill_4_13_random": 0.6852651639209032,
+      "episodes_random": 10,
+      "beats_average_4_13": true,
+      "p_4_13": 1.9073486328125e-06,
+      "gates": {
+        "effective_rank": 73.21997050911263,
+        "player_r2": 0.46275621872080774,
+        "player_median_px_err": 2.0919647216796875,
+        "ok": {
+          "rank": true,
+          "r2": false,
+          "px": false
+        }
+      },
+      "gates_note": "rank 73 ok, player R2 0.46 LOW, error 2.09 px HIGH",
+      "patch": 4,
+      "sigreg_weight": 3.0
+    },
+    {
+      "run": "sweep_p4_l3",
+      "step": 20000,
+      "last_kept": true,
+      "skill": 0.2736078444330487,
+      "skill_agent": 0.16478979013908335,
+      "skill_4_13_agent": 0.5711218088770209,
+      "episodes_agent": 10,
+      "skill_random": 0.38242589872701405,
+      "skill_4_13_random": 0.7237458243783446,
+      "episodes_random": 10,
+      "beats_average_4_13": true,
+      "p_4_13": 1.9073486328125e-06,
+      "gates": {
+        "effective_rank": 82.4792738835004,
+        "player_r2": 0.49086599561972155,
+        "player_median_px_err": 2.0847079753875732,
+        "ok": {
+          "rank": true,
+          "r2": false,
+          "px": false
+        }
+      },
+      "gates_note": "rank 82 ok, player R2 0.49 LOW, error 2.08 px HIGH",
+      "patch": 4,
+      "sigreg_weight": 3.0
+    },
+    {
+      "run": "sweep_p4_l100",
+      "step": 10000,
+      "last_kept": false,
+      "skill": 0.15163859024904353,
+      "skill_agent": 0.07318895979489148,
+      "skill_4_13_agent": 0.2823261738438336,
+      "episodes_agent": 10,
+      "skill_random": 0.23008822070319557,
+      "skill_4_13_random": 0.657205819331843,
+      "episodes_random": 10,
+      "beats_average_4_13": true,
+      "p_4_13": 3.814697265625e-06,
+      "gates": {
+        "effective_rank": 73.7806990810709,
+        "player_r2": 0.3053500897698478,
+        "player_median_px_err": 2.553396224975586,
+        "ok": {
+          "rank": true,
+          "r2": false,
+          "px": false
+        }
+      },
+      "gates_note": "rank 74 ok, player R2 0.31 LOW, error 2.55 px HIGH",
+      "patch": 4,
+      "sigreg_weight": 100.0
+    },
+    {
+      "run": "sweep_p4_l100",
+      "step": 20000,
+      "last_kept": true,
+      "skill": 0.18888557704894648,
+      "skill_agent": 0.09071862579435652,
+      "skill_4_13_agent": 0.37605478013008353,
+      "episodes_agent": 10,
+      "skill_random": 0.28705252830353645,
+      "skill_4_13_random": 0.6818133401397326,
+      "episodes_random": 10,
+      "beats_average_4_13": true,
+      "p_4_13": 1.9073486328125e-06,
+      "gates": {
+        "effective_rank": 84.37303205601334,
+        "player_r2": 0.31059450595134563,
+        "player_median_px_err": 2.525846481323242,
+        "ok": {
+          "rank": true,
+          "r2": false,
+          "px": false
+        }
+      },
+      "gates_note": "rank 84 ok, player R2 0.31 LOW, error 2.53 px HIGH",
+      "patch": 4,
+      "sigreg_weight": 100.0
+    }
+  ]
+}

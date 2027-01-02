@@ -1,0 +1,291 @@
+{
+  "passed": 20,
+  "of": 20,
+  "sequences": [
+    {
+      "seq": 0,
+      "seed": 1000,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.614649369131693e-06,
+      "tracks_max_err_px": 0.0005006103515619031,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.514,
+        "opponent": 0.55
+      },
+      "ok": true
+    },
+    {
+      "seq": 1,
+      "seed": 1001,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.646294399135113e-06,
+      "tracks_max_err_px": 0.0005002441406247726,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.483,
+        "opponent": 0.572
+      },
+      "ok": true
+    },
+    {
+      "seq": 2,
+      "seed": 1002,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.787151153322471e-06,
+      "tracks_max_err_px": 0.0005006103515654559,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.523,
+        "opponent": 0.517
+      },
+      "ok": true
+    },
+    {
+      "seq": 3,
+      "seed": 1003,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.638226255919142e-06,
+      "tracks_max_err_px": 0.0005012207031285243,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.481,
+        "opponent": 0.521
+      },
+      "ok": true
+    },
+    {
+      "seq": 4,
+      "seed": 1004,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.861252505327268e-06,
+      "tracks_max_err_px": 0.0005012207031285243,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.493,
+        "opponent": 0.553
+      },
+      "ok": true
+    },
+    {
+      "seq": 5,
+      "seed": 1005,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.623325002139901e-06,
+      "tracks_max_err_px": 0.0004998626708996312,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.522,
+        "opponent": 0.565
+      },
+      "ok": true
+    },
+    {
+      "seq": 6,
+      "seed": 1006,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.715658141027679e-06,
+      "tracks_max_err_px": 0.0005004730224626996,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.514,
+        "opponent": 0.606
+      },
+      "ok": true
+    },
+    {
+      "seq": 7,
+      "seed": 1007,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.805110440790922e-06,
+      "tracks_max_err_px": 0.0005009460449230119,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.582,
+        "opponent": 0.573
+      },
+      "ok": true
+    },
+    {
+      "seq": 8,
+      "seed": 1008,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.879575685727105e-06,
+      "tracks_max_err_px": 0.0005008544921878411,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.486,
+        "opponent": 0.577
+      },
+      "ok": true
+    },
+    {
+      "seq": 9,
+      "seed": 1009,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.8324116422423905e-06,
+      "tracks_max_err_px": 0.0005002441406247726,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.503,
+        "opponent": 0.615
+      },
+      "ok": true
+    },
+    {
+      "seq": 10,
+      "seed": 1010,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.640796283713536e-06,
+      "tracks_max_err_px": 0.0004998168945320458,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.523,
+        "opponent": 0.567
+      },
+      "ok": true
+    },
+    {
+      "seq": 11,
+      "seed": 1011,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.880931394378528e-06,
+      "tracks_max_err_px": 0.0005008239746118193,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.524,
+        "opponent": 0.586
+      },
+      "ok": true
+    },
+    {
+      "seq": 12,
+      "seed": 1012,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.8947685493601375e-06,
+      "tracks_max_err_px": 0.0005007324218766485,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.494,
+        "opponent": 0.584
+      },
+      "ok": true
+    },
+    {
+      "seq": 13,
+      "seed": 1013,
+      "context_equal": true,
+      "metrics_max_rel_err": 3.824725649734389e-06,
+      "tracks_max_err_px": 0.0004995727539096606,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.501,
+        "opponent": 0.498
+      },
+      "ok": true
+    },
+    {
+      "seq": 14,
+      "seed": 1014,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.699851888764769e-06,
+      "tracks_max_err_px": 0.0005007629394526703,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.506,
+        "opponent": 0.533
+      },
+      "ok": true
+    },
+    {
+      "seq": 15,
+      "seed": 1015,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.832735083867632e-06,
+      "tracks_max_err_px": 0.0005003051757839216,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.515,
+        "opponent": 0.659
+      },
+      "ok": true
+    },
+    {
+      "seq": 16,
+      "seed": 1016,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.843935084087075e-06,
+      "tracks_max_err_px": 0.0005007324218766485,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.505,
+        "opponent": 0.512
+      },
+      "ok": true
+    },
+    {
+      "seq": 17,
+      "seed": 1017,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.666360068164579e-06,
+      "tracks_max_err_px": 0.0005002441406247726,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.503,
+        "opponent": 0.634
+      },
+      "ok": true
+    },
+    {
+      "seq": 18,
+      "seed": 1018,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.841220078582387e-06,
+      "tracks_max_err_px": 0.0005008544921878411,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.488,
+        "opponent": 0.511
+      },
+      "ok": true
+    },
+    {
+      "seq": 19,
+      "seed": 1019,
+      "context_equal": true,
+      "metrics_max_rel_err": 4.757603978429927e-06,
+      "tracks_max_err_px": 0.0004996795654292896,
+      "replay_exact": true,
+      "replay_first_wrong_frame": null,
+      "ram_vs_tracker_median_px": {
+        "player": 0.523,
+        "opponent": 0.523
+      },
+      "ok": true
+    }
+  ],
+  "tolerance": {
+    "metrics_rel": 1e-05,
+    "metrics_abs": 1e-09,
+    "tracks_px": 0.0006
+  }
+}
